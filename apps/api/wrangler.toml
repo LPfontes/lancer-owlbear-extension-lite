@@ -1,0 +1,12 @@
+name = "lancer-owlbear-extension-lite-api"
+main = "src/worker.ts"
+compatibility_date = "2025-02-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "lancer-lcp-db"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+
+[[r2_buckets]]
+binding = "LCP_BUCKET"
+bucket_name = "lancer-lcp-files"

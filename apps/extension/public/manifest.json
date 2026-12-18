@@ -1,0 +1,16 @@
+{
+  "manifest_version": 1,
+  "name": "LANCER Active Mode Lite",
+  "version": "0.1.0",
+  "description": "Leitor e Modo Ativo ultraleve de LANCER (COMP/CON) para o Owlbear Rodeo",
+  "author": "Luiz Paulo and LANCER Community",
+  "icon": "/icon.svg",
+  "background_url": "/background.html",
+  "action": {
+    "title": "LANCER Active Mode",
+    "icon": "/icon.svg",
+    "popover": "/action.html",
+    "height": 700,
+    "width": 500
+  }
+}

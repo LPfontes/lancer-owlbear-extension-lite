@@ -1,0 +1,19 @@
+{
+  "name": "@lancer-lite/api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node --experimental-strip-types --watch src/node.ts",
+    "start": "node --experimental-strip-types src/node.ts",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@hono/node-server": "^1.14.4",
+    "fflate": "^0.8.2",
+    "hono": "^4.7.10"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0"
+  }
+}

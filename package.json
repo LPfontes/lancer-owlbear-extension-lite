@@ -1,0 +1,23 @@
+{
+  "name": "lancer-owlbear-extension-lite",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace=@lancer-lite/extension",
+    "dev:api": "npm run dev --workspace=@lancer-lite/api",
+    "build": "npm run build --workspace=@lancer-lite/extension",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "seed:lcps": "node --experimental-strip-types scripts/seed-official-lcps.ts"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.2",
+    "vitest": "^4.1.0"
+  }
+}
