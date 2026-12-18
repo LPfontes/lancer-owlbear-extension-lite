@@ -46,6 +46,22 @@ export interface ActiveTalentView {
   ranks: Array<{ rank: number; name: string; description: string }>
 }
 
+export interface ActiveCoreSystemView {
+  name: string
+  description: string
+  activeName: string
+  activeEffect: string
+  activation: string
+  passiveName?: string
+  passiveEffect?: string
+}
+
+export interface ActiveFrameTraitView {
+  name: string
+  description: string
+  use?: string
+}
+
 export interface ActivePilotSheet {
   kind: 'pilot'
   id: string
@@ -78,6 +94,8 @@ export interface ActivePilotSheet {
   talents: ActiveTalentView[]
   coreBonusNames: string[]
   corePowerReady: boolean
+  coreSystem?: ActiveCoreSystemView
+  frameTraits?: ActiveFrameTraitView[]
   rawSource: Record<string, unknown>
   updatedAt: number
 }
@@ -91,6 +109,8 @@ export interface ActiveNpcFeatureView {
   destroyed: boolean
   uses?: number
   maxUses?: number
+  recharge?: number
+  tags?: Array<{ id: string; name: string; val?: number | string }>
   attackBonus?: number
   accuracy?: number
   damage?: Array<{ type: string; val: number | string }>
@@ -190,29 +210,60 @@ function stripBasicHtml(input: string): string {
     .trim()
 }
 
+function toTranslationSlug(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+}
+
 function resolveEffectText(def: Record<string, unknown>, catalog: ResolvedCatalog, id: string): string {
   const direct = catalog.itemField(id, 'effect', typeof def.effect === 'string' ? def.effect : '')
   if (direct.trim()) return stripBasicHtml(direct)
 
   const parts: string[] = []
   if (Array.isArray(def.actions)) {
-    for (const act of def.actions) {
+    for (let i = 0; i < def.actions.length; i++) {
+      const act = def.actions[i]
       if (!isRec(act)) continue
-      const title = [act.name, act.activation ? `(${act.activation})` : ''].filter(Boolean).join(' ')
-      const detail = typeof act.detail === 'string' ? stripBasicHtml(act.detail) : ''
+      const rawName = typeof act.name === 'string' ? act.name : ''
+      const slug = rawName ? toTranslationSlug(rawName) : ''
+      const keyBase = slug ? `${id}.action_${slug}` : `${id}.action_${i}`
+      const name =
+        catalog.t(`${keyBase}.name`, '') || catalog.t(`${id}.action_${i}.name`, '') || rawName
+      const rawDetail =
+        catalog.t(`${keyBase}.detail`, '') ||
+        catalog.t(`${id}.action_${i}.detail`, '') ||
+        (typeof act.detail === 'string' ? act.detail : '')
+      const title = [name, act.activation ? `(${act.activation})` : ''].filter(Boolean).join(' ')
+      const detail = rawDetail ? stripBasicHtml(rawDetail) : ''
       if (title && detail) parts.push(`${title}: ${detail}`)
       else if (detail) parts.push(detail)
     }
   }
   if (parts.length === 0 && Array.isArray(def.active_effects)) {
-    for (const eff of def.active_effects) {
+    for (let i = 0; i < def.active_effects.length; i++) {
+      const eff = def.active_effects[i]
       if (!isRec(eff)) continue
-      const detail = typeof eff.detail === 'string' ? stripBasicHtml(eff.detail) : ''
+      const rawName = typeof eff.name === 'string' ? eff.name : ''
+      const slug = rawName ? toTranslationSlug(rawName) : ''
+      const keyBase = slug ? `${id}.active_effect_${slug}` : `${id}.active_effect_${i}`
+      const rawDetail =
+        catalog.t(`${keyBase}.detail`, '') ||
+        catalog.t(`${id}.active_effect_${i}.detail`, '') ||
+        (typeof eff.detail === 'string' ? eff.detail : '')
+      const detail = rawDetail ? stripBasicHtml(rawDetail) : ''
       if (detail) parts.push(detail)
     }
   }
   if (parts.length > 0) return parts.join('\n')
-  return typeof def.description === 'string' ? stripBasicHtml(def.description) : ''
+  const desc = catalog.itemField(
+    id,
+    'description',
+    typeof def.description === 'string' ? def.description : ''
+  )
+  return desc.trim() ? stripBasicHtml(desc) : ''
 }
 
 function formatTagName(catalog: ResolvedCatalog, tagId: string, val?: unknown): string {
@@ -489,10 +540,7 @@ export function hydratePilotSheet(
       name: catalog.itemName(tid, String(def.name ?? tid)),
       rank,
       ranks: defRanks.slice(0, rank).map((r, idx) => {
-        const slug = String(r.name ?? '')
-          .toLowerCase()
-          .replace(/[^a-z0-9]+/g, '_')
-          .replace(/^_|_$/g, '')
+        const slug = toTranslationSlug(String(r.name ?? ''))
         const rPrefix = `${tid}.rank_${slug}`
         return {
           rank: idx + 1,
@@ -555,6 +603,95 @@ export function hydratePilotSheet(
         ? true
         : num(mech.current_core_energy, 1) > 0
 
+  const rawCore = isRec(frame.core_system)
+    ? frame.core_system
+    : isRec(embeddedFrame.core_system)
+      ? embeddedFrame.core_system
+      : null
+  let coreSystem: ActiveCoreSystemView | undefined
+  if (rawCore) {
+    const csName = catalog.itemField(
+      frameId,
+      'core_system.name',
+      typeof rawCore.name === 'string' ? rawCore.name : ''
+    )
+    const csDesc = stripBasicHtml(
+      catalog.itemField(
+        frameId,
+        'core_system.description',
+        typeof rawCore.description === 'string' ? rawCore.description : ''
+      )
+    )
+    const csActiveName = catalog.itemField(
+      frameId,
+      'core_system.active_name',
+      typeof rawCore.active_name === 'string' ? rawCore.active_name : ''
+    )
+    const csActiveEffect = stripBasicHtml(
+      catalog.itemField(
+        frameId,
+        'core_system.active_effect',
+        typeof rawCore.active_effect === 'string' ? rawCore.active_effect : ''
+      )
+    )
+    const csPassiveName = catalog.itemField(
+      frameId,
+      'core_system.passive_name',
+      typeof rawCore.passive_name === 'string' ? rawCore.passive_name : ''
+    )
+    const csPassiveEffect = stripBasicHtml(
+      catalog.itemField(
+        frameId,
+        'core_system.passive_effect',
+        typeof rawCore.passive_effect === 'string' ? rawCore.passive_effect : ''
+      )
+    )
+    const csActivation =
+      typeof rawCore.activation === 'string' && rawCore.activation.trim()
+        ? rawCore.activation.trim()
+        : 'Protocol'
+    if (csName || csActiveName || csActiveEffect || csPassiveEffect || csDesc) {
+      coreSystem = {
+        name: csName || csActiveName || 'Sistema CORE',
+        description: csDesc,
+        activeName: csActiveName || csName,
+        activeEffect: csActiveEffect,
+        activation: csActivation,
+        ...(csPassiveName ? { passiveName: csPassiveName } : {}),
+        ...(csPassiveEffect ? { passiveEffect: csPassiveEffect } : {}),
+      }
+    }
+  }
+
+  const rawTraits = Array.isArray(frame.traits)
+    ? frame.traits
+    : Array.isArray(embeddedFrame.traits)
+      ? embeddedFrame.traits
+      : []
+  const frameTraits: ActiveFrameTraitView[] = []
+  rawTraits.forEach((tr, idx) => {
+    if (!isRec(tr)) return
+    const rawName = typeof tr.name === 'string' ? tr.name.trim() : ''
+    if (!rawName) return
+    const slug = toTranslationSlug(rawName)
+    const trKey = slug ? `trait_${slug}` : `trait_${idx}`
+    const name = catalog.itemField(frameId, `${trKey}.name`, rawName)
+    const fallbackEffectDetail =
+      Array.isArray(tr.active_effects) &&
+      isRec(tr.active_effects[0]) &&
+      typeof tr.active_effects[0].detail === 'string'
+        ? tr.active_effects[0].detail
+        : ''
+    const rawDesc = typeof tr.description === 'string' ? tr.description : fallbackEffectDetail
+    const description = stripBasicHtml(catalog.itemField(frameId, `${trKey}.description`, rawDesc))
+    const useVal = typeof tr.use === 'string' && tr.use.trim() ? tr.use.trim() : undefined
+    frameTraits.push({
+      name,
+      description,
+      ...(useVal ? { use: useVal } : {}),
+    })
+  })
+
   return {
     kind: 'pilot',
     id,
@@ -609,6 +746,8 @@ export function hydratePilotSheet(
     talents,
     coreBonusNames,
     corePowerReady,
+    ...(coreSystem ? { coreSystem } : {}),
+    ...(frameTraits.length > 0 ? { frameTraits } : {}),
     rawSource: raw,
     updatedAt: Date.now(),
   }
@@ -713,6 +852,24 @@ export function hydrateNpcSheet(
       const def = { ...embedded, ...catalogDef }
       const rawDamage = Array.isArray(def.damage) ? (def.damage as Record<string, unknown>[]) : []
       const rawRange = Array.isArray(def.range) ? (def.range as Record<string, unknown>[]) : []
+      const rawTags = Array.isArray(def.tags) ? (def.tags as Record<string, unknown>[]) : []
+      const tags = rawTags
+        .filter(isRec)
+        .map(t => {
+          const tid = String(t.id ?? '')
+          return {
+            id: tid,
+            name: formatTagName(catalog, tid, t.val),
+            val: t.val as number | string | undefined,
+          }
+        })
+      const rechargeTag = tags.find(t => t.id.toLowerCase() === 'tg_recharge' || /recharge|recarga/i.test(t.name))
+      const rechargeVal =
+        typeof def.recharge === 'number'
+          ? def.recharge
+          : rechargeTag
+            ? Number.parseInt(String(rechargeTag.val ?? rechargeTag.name).match(/\d+/)?.[0] ?? '0', 10) || undefined
+            : undefined
       return {
         id: fid,
         name: catalog.itemName(fid, String(entry.flavorName || def.name || fid)),
@@ -721,6 +878,8 @@ export function hydrateNpcSheet(
         charged: entry.charged !== false,
         destroyed: Boolean(entry.destroyed),
         uses: typeof entry.uses === 'number' ? entry.uses : undefined,
+        recharge: rechargeVal,
+        tags,
         attackBonus: def.attack_bonus !== undefined ? tierPick(def.attack_bonus, tierVal, 0) : undefined,
         accuracy: def.accuracy !== undefined ? tierPick(def.accuracy, tierVal, 0) : undefined,
         damage: rawDamage.map(d => ({

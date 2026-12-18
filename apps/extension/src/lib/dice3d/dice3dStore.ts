@@ -1,6 +1,12 @@
 import OBR from '@owlbear-rodeo/sdk'
 import { CHANNEL_DICE_3D, LOCAL_IPC_CHANNEL } from '@lancer-lite/obr'
-import type { DieVisualRole, SupportedDieSides } from './diceMeshes.ts'
+import type { DiceThemeId, DieVisualRole, SupportedDieSides } from './diceMeshes.ts'
+
+export const DICE_3D_ROLL_DURATION_MS = 1050
+
+export function delayDice3DChat(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, DICE_3D_ROLL_DURATION_MS))
+}
 
 export interface VisualDieSpec {
   sides: SupportedDieSides | 3
@@ -36,7 +42,7 @@ export function buildDamageVisualDice(
           : 6
     ) as VisualDieSpec['sides']
     const role: DieVisualRole = /heat|calor|burn|queim/i.test(line.type ?? '') ? 'heat' : defaultRole
-    const vals = line.keptRolls && line.keptRolls.length > 0 ? line.keptRolls : (line.rolls ?? [])
+    const vals = line.rolls && line.rolls.length > 0 ? line.rolls : (line.keptRolls ?? [])
     for (const v of vals) {
       out.push({ sides, value: v, role })
     }
@@ -89,6 +95,7 @@ export interface Dice3DRollEvent {
 }
 
 const STORAGE_KEY_DICE_3D = 'lancer_lite_dice3d_enabled'
+const STORAGE_KEY_DICE_THEME = 'lancer_lite_dice3d_theme'
 const MAX_VISUAL_DICE = 12
 const TAB_ID = `d3d_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
 
@@ -119,6 +126,26 @@ export function setDice3DEnabled(enabled: boolean): void {
 export function subscribeDice3DPreference(cb: (enabled: boolean) => void): () => void {
   prefListeners.add(cb)
   return () => prefListeners.delete(cb)
+}
+
+export function getDice3DTheme(): DiceThemeId {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_DICE_THEME)
+    if (raw === 'gms' || raw === 'ha' || raw === 'horus' || raw === 'ipsn' || raw === 'ssc') {
+      return raw
+    }
+  } catch {
+    // ignore
+  }
+  return 'gms'
+}
+
+export function setDice3DTheme(theme: DiceThemeId): void {
+  try {
+    localStorage.setItem(STORAGE_KEY_DICE_THEME, theme)
+  } catch {
+    // ignore
+  }
 }
 
 function deliverEvent(event: Dice3DRollEvent) {

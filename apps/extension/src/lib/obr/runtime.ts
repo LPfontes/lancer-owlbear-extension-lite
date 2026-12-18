@@ -6,7 +6,12 @@ import {
   type TableChatCategory,
   type TableChatMessage,
 } from '@lancer-lite/obr'
-import { emitDice3DRoll, type VisualDieSpec } from '../dice3d/dice3dStore.ts'
+import {
+  delayDice3DChat,
+  emitDice3DRoll,
+  isDice3DEnabled,
+  type VisualDieSpec,
+} from '../dice3d/dice3dStore.ts'
 
 export interface ObrPlayerIdentity {
   ready: boolean
@@ -103,9 +108,7 @@ export async function publishCombatChatRoll(input: {
     actorName: input.actorName,
     whisperTo: input.whisperTo,
   })
-  await chat.sendMessage(msg)
-
-  if (input.visualDice && input.visualDice.length > 0 && !input.whisperTo) {
+  if (input.visualDice && input.visualDice.length > 0 && !input.whisperTo && isDice3DEnabled()) {
     void emitDice3DRoll({
       actorName: input.actorName || idInfo.name,
       title: input.title,
@@ -113,6 +116,8 @@ export async function publishCombatChatRoll(input: {
       isCrit: input.isCrit,
       dice: input.visualDice,
     })
+    await delayDice3DChat()
   }
+  await chat.sendMessage(msg)
   return msg
 }

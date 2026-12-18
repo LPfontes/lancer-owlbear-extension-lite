@@ -74,6 +74,30 @@ describe('@lancer-lite/engine', () => {
         {
           packId: 'lancer_core',
           packVersion: '1.0.0',
+          category: 'frames',
+          itemId: 'mf_standard_pattern_i_everest',
+          name: 'Everest',
+          data: {
+            id: 'mf_standard_pattern_i_everest',
+            name: 'Everest',
+            core_system: {
+              name: 'Hyperspec Fuel Injector',
+              active_name: 'Power Up',
+              active_effect: 'Gain +1 Accuracy on all attacks.<br>Boost 1/turn free.',
+              activation: 'Protocol',
+            },
+            traits: [
+              {
+                name: 'Initiative',
+                description: '1/scene take any quick action as a free action.',
+                use: 'Encounter',
+              },
+            ],
+          },
+        },
+        {
+          packId: 'lancer_core',
+          packVersion: '1.0.0',
           category: 'weapons',
           itemId: 'mw_assault_rifle',
           name: 'Assault Rifle',
@@ -515,5 +539,118 @@ describe('@lancer-lite/engine', () => {
     expect(enc.environmentName).toBe('Electrical Storms')
     expect(enc.npcs).toHaveLength(1)
     expect(enc.reinforcements).toHaveLength(1)
+  })
+
+  it('resolve tradução PT-BR de description e actions em armas e sistemas', () => {
+    const catalog = createResolvedCatalog(
+      [
+        {
+          packId: 'lancer_core',
+          packVersion: '1.0.0',
+          category: 'frames',
+          itemId: 'mf_standard_pattern_i_everest',
+          name: 'Everest',
+          data: {
+            id: 'mf_standard_pattern_i_everest',
+            name: 'Everest',
+            core_system: {
+              name: 'Hyperspec Fuel Injector',
+              active_name: 'Power Up',
+              active_effect: 'Gain +1 Accuracy on all attacks.<br>Boost 1/turn free.',
+              activation: 'Protocol',
+            },
+            traits: [
+              {
+                name: 'Initiative',
+                description: '1/scene take any quick action as a free action.',
+                use: 'Encounter',
+              },
+            ],
+          },
+        },
+        {
+          packId: 'lancer_core',
+          packVersion: '1.0.0',
+          category: 'weapons',
+          itemId: 'mw_charged_blade',
+          name: 'Charged Blade',
+          data: {
+            id: 'mw_charged_blade',
+            name: 'Charged Blade',
+            mount: 'Main',
+            type: 'Melee',
+            description: 'Much like GMS mechs...',
+          },
+        },
+        {
+          packId: 'lancer_core',
+          packVersion: '1.0.0',
+          category: 'systems',
+          itemId: 'ms_active_camouflage',
+          name: 'Active Camouflage',
+          data: {
+            id: 'ms_active_camouflage',
+            name: 'Active Camouflage',
+            type: 'System',
+            actions: [{ name: 'Activate', activation: 'Quick', detail: 'Gain Invisible.' }],
+          },
+        },
+      ],
+      {
+        'mf_standard_pattern_i_everest.core_system.name': 'Injetor de Combustível Hiperespec',
+        'mf_standard_pattern_i_everest.core_system.active_name': 'Potencializar',
+        'mf_standard_pattern_i_everest.core_system.active_effect':
+          'Receba +1 Precisão em todos os ataques.<br/>Impulso 1/turno grátis.',
+        'mf_standard_pattern_i_everest.trait_initiative.name': 'Iniciativa',
+        'mf_standard_pattern_i_everest.trait_initiative.description':
+          '1/cena, o Evereste pode realizar qualquer Ação Rápida como Ação Livre.',
+        'mw_charged_blade.name': 'Lâmina Energizada',
+        'mw_charged_blade.description': 'Assim como os mechas da SMG.<br/>Linha Tipo-II.',
+        'ms_active_camouflage.name': 'Camuflagem Ativa',
+        'ms_active_camouflage.action_0.detail': 'Você fica Invisível.',
+      },
+      'pt'
+    )
+
+    const pilot = hydratePilotSheet(
+      {
+        id: 'p_pt',
+        name: 'Piloto',
+        callsign: 'CALL',
+        mechs: [
+          {
+            id: 'm1',
+            name: 'EVEREST',
+            frame: 'mf_standard_pattern_i_everest',
+            loadouts: [
+              {
+                mounts: [{ mount_type: 'Main', slots: [{ weapon: { id: 'mw_charged_blade' } }] }],
+                systems: [{ id: 'ms_active_camouflage' }],
+              },
+            ],
+          },
+        ],
+      },
+      catalog
+    )
+
+    expect(pilot.weapons[0].name).toBe('Lâmina Energizada')
+    expect(pilot.weapons[0].effect).toBe('Assim como os mechas da SMG.\nLinha Tipo-II.')
+    expect(pilot.systems[0].name).toBe('Camuflagem Ativa')
+    expect(pilot.systems[0].effect).toContain('Você fica Invisível.')
+    expect(pilot.coreSystem).toEqual({
+      name: 'Injetor de Combustível Hiperespec',
+      description: '',
+      activeName: 'Potencializar',
+      activeEffect: 'Receba +1 Precisão em todos os ataques.\nImpulso 1/turno grátis.',
+      activation: 'Protocol',
+    })
+    expect(pilot.frameTraits).toEqual([
+      {
+        name: 'Iniciativa',
+        description: '1/cena, o Evereste pode realizar qualquer Ação Rápida como Ação Livre.',
+        use: 'Encounter',
+      },
+    ])
   })
 })

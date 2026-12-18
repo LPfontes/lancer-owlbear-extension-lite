@@ -1,0 +1,212 @@
+/*
+ * Estilos compartilhados entre os modais de confirmação de ação em combate
+ * (WeaponActionConfirmDialog, InvadeConfirmDialog e FullTechConfirmDialog).
+ */
+
+.adlg-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.72);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 10px;
+  z-index: 100;
+}
+
+.adlg-card {
+  width: 100%;
+  max-width: 560px;
+  max-height: 92vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border: 1px solid var(--panel-border);
+  border-radius: 0;
+  color: var(--stark);
+}
+
+.adlg-card.is-wide {
+  max-width: 600px;
+}
+
+.adlg-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 36px;
+  padding: 0 10px;
+  background: var(--action-quick);
+  color: var(--stark);
+  flex-shrink: 0;
+}
+
+.adlg-toolbar.is-full {
+  background: var(--action-full);
+}
+
+.adlg-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.adlg-tb-icon {
+  width: 16px;
+  height: 16px;
+  fill: currentColor;
+}
+
+.adlg-close {
+  width: 24px;
+  height: 24px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  background: transparent;
+  color: var(--stark);
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.adlg-close:hover {
+  background: rgba(0, 0, 0, 0.25);
+}
+
+.adlg-body {
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+}
+
+.adlg-intro {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  background: var(--surface);
+}
+
+.adlg-intro-left {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.adlg-intro-title {
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--stark);
+}
+
+.adlg-intro-desc {
+  font-size: 11px;
+  color: var(--subtle);
+  line-height: 1.35;
+}
+
+.adlg-chip {
+  flex-shrink: 0;
+  padding: 3px 8px;
+  background: var(--action-quick);
+  color: var(--stark);
+  font-size: 10px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.adlg-chip.is-full {
+  background: var(--action-full);
+}
+
+.adlg-rolled-badge {
+  align-self: flex-start;
+  padding: 1px 5px;
+  background: var(--surface);
+  border: 1px solid var(--success);
+  color: var(--success);
+  font-size: 9px;
+  font-weight: 800;
+}
+
+.adlg-btn-tech-attack {
+  width: 100%;
+  height: 28px;
+  border: 1px solid var(--action-quick);
+  background: var(--action-quick);
+  color: var(--stark);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.adlg-btn-tech-attack:hover {
+  opacity: 0.9;
+}
+
+.adlg-divider {
+  border: none;
+  border-top: 1px solid var(--panel-border);
+  margin: 2px 0;
+}
+
+.adlg-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.adlg-btn-cancel,
+.adlg-btn-confirm {
+  height: 32px;
+  padding: 0 14px;
+  border: 1px solid var(--panel-border);
+  border-radius: 0;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.adlg-btn-cancel {
+  background: var(--bg);
+  color: var(--subtle);
+}
+
+.adlg-btn-cancel:hover {
+  background: var(--surface-hover);
+  color: var(--stark);
+}
+
+.adlg-btn-confirm {
+  background: var(--action-quick);
+  border-color: var(--action-quick);
+  color: var(--stark);
+}
+
+.adlg-btn-confirm.is-full {
+  background: var(--action-full);
+  border-color: var(--action-quick);
+}
+
+.adlg-btn-confirm:hover:not(:disabled) {
+  opacity: 0.92;
+}
+
+.adlg-btn-confirm:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}

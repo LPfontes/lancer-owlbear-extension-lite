@@ -15,8 +15,14 @@
     resolvePlayerIdentity,
     type ObrPlayerIdentity,
   } from '../../lib/obr/runtime.ts'
-  import { emitDice3DRoll, extractVisualDiceFromDetail } from '../../lib/dice3d/dice3dStore.ts'
+  import {
+    delayDice3DChat,
+    emitDice3DRoll,
+    extractVisualDiceFromDetail,
+    isDice3DEnabled,
+  } from '../../lib/dice3d/dice3dStore.ts'
   import Dice3DOverlay from '../hud/Dice3DOverlay.svelte'
+  import DiceSidebar, { type ManualRollPayload } from '../hud/DiceSidebar.svelte'
 
   interface Props {
     embedded?: boolean
@@ -37,6 +43,12 @@
   let draft = $state('')
   let inputError = $state('')
   let feedEl = $state<HTMLElement | null>(null)
+  let diceSidebarRef = $state<{ clearSelection: () => void; rollSelected: () => void } | null>(null)
+  let poolSummary = $state<{ hasDice: boolean; label: string; hidden: boolean }>({
+    hasDice: false,
+    label: '',
+    hidden: false,
+  })
 
   const chat = getTableChatClient()
 
@@ -44,7 +56,7 @@
     const q = searchQuery.trim().toLowerCase()
     return messages.filter((m) => {
       if (!isChatMessageVisible(m, identity.id, identity.role)) return false
-      if (filterCategory === 'rolls' && !['attack', 'check', 'structure', 'heat'].includes(m.category)) {
+      if (filterCategory === 'rolls' && !['roll', 'attack', 'check', 'structure', 'heat'].includes(m.category)) {
         return false
       }
       if (filterCategory === 'damage' && m.category !== 'damage') return false
@@ -133,16 +145,15 @@
     }
 
     if (parsed.kind === 'roll') {
-      await chat.sendMessage(
-        createChatMessage({
-          senderId: identity.id,
-          senderName: identity.name,
-          senderRole: identity.role,
-          ...parsed.message,
-        })
-      )
       const vDice = extractVisualDiceFromDetail(parsed.message.detail)
-      if (vDice.length > 0) {
+      const rollMsg = createChatMessage({
+        senderId: identity.id,
+        senderName: identity.name,
+        senderRole: identity.role,
+        ...parsed.message,
+      })
+      draft = ''
+      if (vDice.length > 0 && isDice3DEnabled()) {
         void emitDice3DRoll({
           actorName: identity.name,
           title: parsed.message.title,
@@ -150,8 +161,9 @@
           isCrit: parsed.message.isCrit,
           dice: vDice,
         })
+        await delayDice3DChat()
       }
-      draft = ''
+      await chat.sendMessage(rollMsg)
       return
     }
 
@@ -170,6 +182,7 @@
 
   function categoryLabel(cat: TableChatCategory): string {
     switch (cat) {
+      case 'roll': return ''
       case 'attack': return 'Ataque'
       case 'damage': return 'Dano'
       case 'check': return 'Teste'
@@ -187,6 +200,34 @@
     } catch {
       return ''
     }
+  }
+
+  async function handleSidebarRoll(payload: ManualRollPayload) {
+    const rollMsg = createChatMessage({
+      senderId: identity.id,
+      senderName: identity.name,
+      senderRole: identity.role,
+      category: payload.hidden ? 'whisper' : payload.category,
+      title: payload.title,
+      detail: payload.detail,
+      rollTotal: payload.total,
+      rollBreakdown: payload.detail,
+      isCrit: payload.isCrit,
+      whisperTo: payload.hidden ? 'GM' : undefined,
+    })
+
+    if (!payload.hidden && payload.visualDice.length > 0 && isDice3DEnabled()) {
+      void emitDice3DRoll({
+        actorName: identity.name,
+        title: payload.title,
+        total: payload.total,
+        isCrit: payload.isCrit,
+        dice: payload.visualDice,
+      })
+      await delayDice3DChat()
+    }
+
+    await chat.sendMessage(rollMsg)
   }
 </script>
 
@@ -226,126 +267,179 @@
     </header>
   {/if}
 
-  <div class="chat-filters">
-    <div class="filter-tabs" role="tablist">
-      <button
-        type="button"
-        class="tab-btn"
-        class:active={filterCategory === 'all'}
-        onclick={() => (filterCategory = 'all')}
-      >
-        Todas
-      </button>
-      <button
-        type="button"
-        class="tab-btn"
-        class:active={filterCategory === 'rolls'}
-        onclick={() => (filterCategory = 'rolls')}
-      >
-        Rolagens
-      </button>
-      <button
-        type="button"
-        class="tab-btn"
-        class:active={filterCategory === 'damage'}
-        onclick={() => (filterCategory = 'damage')}
-      >
-        Dano
-      </button>
-      <button
-        type="button"
-        class="tab-btn"
-        class:active={filterCategory === 'chat'}
-        onclick={() => (filterCategory = 'chat')}
-      >
-        Chat
-      </button>
-      <button
-        type="button"
-        class="tab-btn"
-        class:active={filterCategory === 'whisper'}
-        onclick={() => (filterCategory = 'whisper')}
-      >
-        GM
-      </button>
-    </div>
-    <input
-      type="search"
-      class="input search-input"
-      placeholder="Filtrar mensagens..."
-      bind:value={searchQuery}
+  <div class="chat-workspace">
+    <DiceSidebar
+      bind:this={diceSidebarRef}
+      onPoolChange={(s) => (poolSummary = s)}
+      onRoll={handleSidebarRoll}
     />
-  </div>
 
-  <main class="chat-feed" bind:this={feedEl}>
-    {#if visibleMessages.length === 0}
-      <div class="empty-state">
-        Nenhuma mensagem ainda. Use <code>/r 1d20 +1acc</code>, <code>/r 2d6</code> ou <code>/w gm</code>.
+    <div class="chat-main">
+      <div class="chat-filters">
+        <div class="filter-tabs" role="tablist">
+          <button
+            type="button"
+            class="tab-btn"
+            class:active={filterCategory === 'all'}
+            onclick={() => (filterCategory = 'all')}
+          >
+            Todas
+          </button>
+          <button
+            type="button"
+            class="tab-btn"
+            class:active={filterCategory === 'rolls'}
+            onclick={() => (filterCategory = 'rolls')}
+          >
+            Rolagens
+          </button>
+          <button
+            type="button"
+            class="tab-btn"
+            class:active={filterCategory === 'damage'}
+            onclick={() => (filterCategory = 'damage')}
+          >
+            Dano
+          </button>
+          <button
+            type="button"
+            class="tab-btn"
+            class:active={filterCategory === 'chat'}
+            onclick={() => (filterCategory = 'chat')}
+          >
+            Chat
+          </button>
+          <button
+            type="button"
+            class="tab-btn"
+            class:active={filterCategory === 'whisper'}
+            onclick={() => (filterCategory = 'whisper')}
+          >
+            GM
+          </button>
+        </div>
+        <div class="search-row">
+          <input
+            type="search"
+            class="input search-input"
+            placeholder="Filtrar mensagens..."
+            bind:value={searchQuery}
+          />
+          <button
+            type="button"
+            class="btn btn-xs clear-chat-btn"
+            disabled={messages.length === 0}
+            title="Limpar mensagens do chat"
+            aria-label="Limpar mensagens do chat"
+            onclick={() => void chat.clearHistory()}
+          >
+            Limpar
+          </button>
+        </div>
       </div>
-    {:else}
-      {#each visibleMessages as msg (msg.id)}
-        <article class="msg-card cat-{msg.category}">
-          <div class="msg-head">
-            <span class="msg-sender">{msg.senderName}</span>
-            <span class="msg-meta">
-              <span>{categoryLabel(msg.category)}</span>
-              <span>{formatTime(msg.timestamp)}</span>
-            </span>
+
+      <main class="chat-feed" bind:this={feedEl}>
+        {#if visibleMessages.length === 0}
+          <div class="empty-state">
+            Nenhuma mensagem ainda. Selecione dados na barra à esquerda ou use <code>/r 1d20 +1acc</code>.
           </div>
-
-          {#if msg.title}
-            <div class="msg-title">
-              <span>{msg.title}</span>
-              {#if msg.isCrit}
-                <span class="crit-tag">CRÍTICO</span>
-              {/if}
-            </div>
-          {/if}
-
-          <div class="msg-body">
-            {#if msg.rollTotal !== undefined}
-              <div class="roll-row">
-                <span class="roll-total mono">{msg.rollTotal}</span>
-                <span class="roll-detail mono">{msg.detail}</span>
+        {:else}
+          {#each visibleMessages as msg (msg.id)}
+            {@const catLabel = categoryLabel(msg.category)}
+            <article class="msg-card cat-{msg.category}">
+              <div class="msg-head">
+                <span class="msg-sender">{msg.senderName}</span>
+                <span class="msg-meta">
+                  {#if catLabel}
+                    <span>{catLabel}</span>
+                  {/if}
+                  <span>{formatTime(msg.timestamp)}</span>
+                </span>
               </div>
-            {:else}
-              <p class="msg-text">{msg.detail}</p>
-            {/if}
+
+              {#if msg.title}
+                <div class="msg-title">
+                  <span>{msg.title}</span>
+                  {#if msg.isCrit}
+                    <span class="crit-tag">CRÍTICO</span>
+                  {/if}
+                </div>
+              {/if}
+
+              <div class="msg-body">
+                {#if msg.rollTotal !== undefined}
+                  <div class="roll-row">
+                    <span class="roll-total mono">{msg.rollTotal}</span>
+                    <span class="roll-detail mono">{msg.detail}</span>
+                  </div>
+                {:else}
+                  <p class="msg-text">{msg.detail}</p>
+                {/if}
+              </div>
+            </article>
+          {/each}
+        {/if}
+      </main>
+
+      <footer class="chat-footer">
+        {#if poolSummary.hasDice}
+          <div class="pool-action-bar">
+            <div class="pool-info">
+              {#if poolSummary.hidden}
+                <span class="pool-hidden-tag mono">OCULTO</span>
+              {/if}
+              <span class="pool-formula mono">{poolSummary.label}</span>
+            </div>
+            <div class="pool-btns">
+              <button
+                type="button"
+                class="btn btn-xs"
+                title="Limpar seleção"
+                onclick={() => diceSidebarRef?.clearSelection()}
+              >
+                ×
+              </button>
+              <button
+                type="button"
+                class="btn btn-xs btn-primary"
+                onclick={() => diceSidebarRef?.rollSelected()}
+              >
+                Rolar
+              </button>
+            </div>
           </div>
-        </article>
-      {/each}
-    {/if}
-  </main>
+        {:else}
+          <div class="quick-rolls">
+            <button type="button" class="btn btn-xs mono" onclick={() => submitInput('/r 1d20')}>1d20</button>
+            <button type="button" class="btn btn-xs mono" onclick={() => submitInput('/r 1d20 +1acc')}>+1P</button>
+            <button type="button" class="btn btn-xs mono" onclick={() => submitInput('/r 1d20 -1diff')}>-1D</button>
+            <button type="button" class="btn btn-xs mono" onclick={() => submitInput('/r 1d6')}>1d6</button>
+            <button type="button" class="btn btn-xs mono" onclick={() => submitInput('/r 2d6')}>2d6</button>
+          </div>
+        {/if}
 
-  <footer class="chat-footer">
-    <div class="quick-rolls">
-      <button type="button" class="btn btn-xs mono" onclick={() => submitInput('/r 1d20')}>1d20</button>
-      <button type="button" class="btn btn-xs mono" onclick={() => submitInput('/r 1d20 +1acc')}>+1P</button>
-      <button type="button" class="btn btn-xs mono" onclick={() => submitInput('/r 1d20 -1diff')}>-1D</button>
-      <button type="button" class="btn btn-xs mono" onclick={() => submitInput('/r 1d6')}>1d6</button>
-      <button type="button" class="btn btn-xs mono" onclick={() => submitInput('/r 2d6')}>2d6</button>
+        {#if inputError}
+          <div class="error-banner">{inputError}</div>
+        {/if}
+
+        <form
+          class="composer"
+          onsubmit={(e) => {
+            e.preventDefault()
+            void submitInput()
+          }}
+        >
+          <input
+            type="text"
+            class="input composer-input"
+            placeholder="Mensagem, /r 1d20+2 +1acc, /w gm..."
+            bind:value={draft}
+          />
+          <button type="submit" class="btn btn-accent">Enviar</button>
+        </form>
+      </footer>
     </div>
-
-    {#if inputError}
-      <div class="error-banner">{inputError}</div>
-    {/if}
-
-    <form
-      class="composer"
-      onsubmit={(e) => {
-        e.preventDefault()
-        void submitInput()
-      }}
-    >
-      <input
-        type="text"
-        class="input composer-input"
-        placeholder="Mensagem, /r 1d20+2 +1acc, /w gm..."
-        bind:value={draft}
-      />
-      <button type="submit" class="btn btn-accent">Enviar</button>
-    </form>
-  </footer>
+  </div>
 
   {#if !embedded}
     <Dice3DOverlay />
@@ -365,6 +459,63 @@
 
   .chat-shell.embedded {
     height: 100%;
+  }
+
+  .chat-workspace {
+    display: flex;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .chat-main {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .pool-action-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 8px;
+    background: var(--panel);
+    border: 1px solid var(--secondary);
+  }
+
+  .pool-info {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .pool-hidden-tag {
+    padding: 1px 4px;
+    background: var(--bg);
+    border: 1px solid var(--warning);
+    color: var(--warning);
+    font-size: 9px;
+    font-weight: 800;
+  }
+
+  .pool-formula {
+    font-size: 12px;
+    font-weight: 800;
+    color: var(--stark);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .pool-btns {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
   }
 
   .chat-header {
@@ -441,9 +592,28 @@
     color: var(--stark);
   }
 
+  .search-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
   .search-input {
+    flex: 1 1 auto;
+    min-width: 0;
     font-size: 12px;
     padding: 4px 8px;
+  }
+
+  .clear-chat-btn {
+    flex-shrink: 0;
+    height: 26px;
+    color: var(--subtle);
+  }
+
+  .clear-chat-btn:hover:not(:disabled) {
+    color: var(--error);
+    border-color: var(--error);
   }
 
   .chat-feed {
@@ -480,6 +650,7 @@
     gap: 4px;
   }
 
+  .msg-card.cat-roll { border-left-color: var(--secondary); }
   .msg-card.cat-attack { border-left-color: var(--accent); }
   .msg-card.cat-damage { border-left-color: var(--error); }
   .msg-card.cat-check { border-left-color: var(--secondary); }

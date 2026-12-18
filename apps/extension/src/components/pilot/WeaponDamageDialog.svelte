@@ -7,6 +7,11 @@
     type DamageConfigRow,
   } from '@lancer-lite/engine'
   import { buildDamageVisualDice, type VisualDieSpec } from '../../lib/dice3d/dice3dStore.ts'
+  import {
+    formatDamageListPt,
+    formatRangeListPt,
+    localizeDamageType,
+  } from '../../lib/lancerTerms.ts'
 
   interface Props {
     weapon: ActiveWeaponView
@@ -41,14 +46,6 @@
     { value: 'Burn', label: 'Queimadura' },
     { value: 'Variable', label: 'Variável' },
   ]
-
-  function localizeDamageType(raw: string): string {
-    const clean = raw.replace(/\s*\(Bônus\)\s*$/i, '').trim()
-    const hit = DAMAGE_TYPE_OPTIONS.find(
-      (opt) => opt.value.toLowerCase() === clean.toLowerCase() || opt.label.toLowerCase() === clean.toLowerCase()
-    )
-    return hit ? hit.label : clean
-  }
 
   const tagSummary = $derived(inspectWeaponTags(weapon.tags, weapon.size))
 
@@ -116,17 +113,9 @@
     }
   })
 
-  const rangeString = $derived(
-    weapon.range.length > 0
-      ? weapon.range.map((r) => `${r.type} ${r.val}`).join(', ')
-      : 'Alcance 10'
-  )
+  const rangeString = $derived(formatRangeListPt(weapon.range, 'Alcance 10'))
 
-  const damageSummaryString = $derived(
-    weapon.damage.length > 0
-      ? weapon.damage.map((d) => `${localizeDamageType(d.type)} ${d.val}`).join(' + ')
-      : '1d6 Cinético'
-  )
+  const damageSummaryString = $derived(formatDamageListPt(weapon.damage, '1d6 Cinético'))
 
   function addBaseDamage() {
     baseDamages = [...baseDamages, { type: 'Kinetic', val: '1d6' }]
@@ -147,16 +136,66 @@
 
   function formatLineDetail(line: ConfiguredDamageRollSummary['lines'][number]): string {
     const label = `${localizeDamageType(line.type)}${line.isBonus ? ' (Bônus)' : ''}`
-    const dicePart =
-      line.keptRolls.length > 0
-        ? `[${line.keptRolls.join('+')}]${line.flatBonus ? `${line.flatBonus >= 0 ? '+' : ''}${line.flatBonus}` : ''} (${line.formula})`
-        : line.formula
+    const flatPart = line.flatBonus ? `${line.flatBonus >= 0 ? '+' : ''}${line.flatBonus}` : ''
+    let dicePart = line.formula
+    if (line.rolls.length > line.keptRolls.length && line.keptRolls.length > 0) {
+      dicePart = `Crít. [${line.rolls.join(', ')}] → [${line.keptRolls.join('+')}]${flatPart} (${line.formula})`
+    } else if (line.keptRolls.length > 0) {
+      dicePart = `[${line.keptRolls.join('+')}]${flatPart} (${line.formula})`
+    }
     const mods: string[] = []
     if (line.reliableApplied) mods.push('Confiável')
     if (line.halvedApplied) mods.push('½')
     if (line.overkillHeat > 0) mods.push(`Excesso +${line.overkillHeat} Calor`)
     const modStr = mods.length > 0 ? ` [${mods.join(', ')}]` : ''
     return `${label}: ${dicePart}${modStr} = ${line.total}`
+  }
+
+  async function applyReliableOnMiss() {
+    const baseMin = Math.max(0, Math.trunc(Number(config.hasReliable ? config.reliableVal : tagSummary.reliable)))
+    if (baseMin <= 0) return
+    const isHalved = Boolean(config.halfDamage || config.throttled)
+    const finalDmg = isHalved ? Math.ceil(baseMin / 2) : baseMin
+    const baseType = localizeDamageType(baseDamages[0]?.type || 'Kinetic')
+    const tags: string[] = [`CONFIÁVEL ${baseMin}`]
+    if (config.ap) tags.push('AP')
+    if (config.paracausal) tags.push('PARACAUSAL')
+    if (config.halfDamage) tags.push('METADE')
+    if (config.throttled) tags.push('ATENUADO')
+    const detail = `${baseType}: Confiável (no erro${isHalved ? ', ½' : ''}) = ${finalDmg} · [${tags.join(' · ')}]`
+
+    lastSummary = {
+      lines: [
+        {
+          type: baseDamages[0]?.type || 'Kinetic',
+          isBonus: false,
+          formula: String(baseMin),
+          total: finalDmg,
+          rolls: [],
+          keptRolls: [],
+          flatBonus: finalDmg,
+          overkillHeat: 0,
+          rerolls: 0,
+          reliableApplied: true,
+          halvedApplied: isHalved,
+        },
+      ],
+      totalDamage: finalDmg,
+      totalOverkillHeat: 0,
+      appliedTags: tags,
+    }
+
+    if (onPublishRoll) {
+      await onPublishRoll({
+        category: 'damage',
+        title: `Dano Confiável (Erro): ${weapon.name}`,
+        detail,
+        rollTotal: finalDmg,
+        rollBreakdown: detail,
+        isCrit: false,
+        overkillHeat: 0,
+      })
+    }
   }
 
   async function executeRoll() {
@@ -350,8 +389,10 @@
 
       <!-- Resultado da Rolagem -->
       {#if lastSummary}
-        <div class="roll-banner">
-          <div class="rb-kicker">RESULTADO DO DANO</div>
+        <div class="roll-banner" class:is-crit={config.isCrit}>
+          <div class="rb-kicker">
+            {config.isCrit ? 'RESULTADO DO DANO CRÍTICO (2× DADOS · MAIORES MANTIDOS)' : 'RESULTADO DO DANO'}
+          </div>
           <div class="rb-total mono">
             Total: {lastSummary.totalDamage} Dano
             {#if lastSummary.totalOverkillHeat > 0}
@@ -377,6 +418,16 @@
     <footer class="dlg-footer">
       <button type="button" class="btn-cancel" onclick={onClose}>Cancelar</button>
       <div class="footer-right">
+        {#if tagSummary.reliable > 0 || config.hasReliable}
+          <button
+            type="button"
+            class="btn-reliable"
+            title="Aplica o dano mínimo Confiável mesmo ao errar o ataque (sem Knockback)"
+            onclick={() => void applyReliableOnMiss()}
+          >
+            Confiável ({config.hasReliable ? config.reliableVal : tagSummary.reliable}) · Erro
+          </button>
+        {/if}
         <button
           type="button"
           class="btn-roll"
@@ -438,15 +489,14 @@
   }
 
   .dlg-kicker {
-    font-size: 9px;
+    font-size: 12px;
     font-weight: 800;
     letter-spacing: 0.08em;
-    color: var(--error);
   }
 
   .dlg-title {
     margin: 0;
-    font-size: 13px;
+    font-size: 14px;
     font-weight: 800;
     color: var(--stark);
     text-transform: uppercase;
@@ -528,11 +578,6 @@
     gap: 8px;
   }
 
-  .hud-section {
-    border: 1px solid var(--panel-border);
-    background: var(--bg);
-  }
-
   .section-label {
     display: flex;
     align-items: center;
@@ -543,22 +588,16 @@
     text-transform: uppercase;
     letter-spacing: 0.08em;
     color: var(--subtle);
-    border-bottom: 1px solid var(--panel-border);
-    background: var(--surface);
+
   }
 
   .btn-add {
     border: 1px solid var(--panel-border);
     background: var(--panel);
-    color: var(--secondary);
     padding: 2px 6px;
     font-size: 10px;
     font-weight: 800;
     text-transform: uppercase;
-  }
-
-  .btn-add.is-warn {
-    color: var(--warning);
   }
 
   .btn-add:hover {
@@ -664,6 +703,15 @@
     color: var(--error);
   }
 
+  .roll-banner.is-crit {
+    border-color: var(--warning);
+    border-left-color: var(--warning);
+  }
+
+  .roll-banner.is-crit .rb-kicker {
+    color: var(--warning);
+  }
+
   .rb-total {
     font-size: 17px;
     font-weight: 800;
@@ -721,6 +769,7 @@
   }
 
   .btn-cancel,
+  .btn-reliable,
   .btn-roll,
   .btn-finish {
     padding: 6px 12px;
@@ -730,6 +779,17 @@
     font-weight: 800;
     letter-spacing: 0.06em;
     text-transform: uppercase;
+  }
+
+  .btn-reliable {
+    background: var(--surface);
+    color: var(--warning);
+    border-color: var(--warning);
+    padding: 6px 10px;
+  }
+
+  .btn-reliable:hover {
+    background: var(--surface-hover);
   }
 
   .btn-cancel {

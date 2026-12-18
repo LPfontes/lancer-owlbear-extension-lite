@@ -70,6 +70,16 @@ export interface WeaponTagSummary {
   ap: boolean
   accurate: number
   inaccurate: number
+  limited: number
+  recharge: number
+  dangerZone: boolean
+  indestructible: boolean
+  mod: boolean
+  ai: boolean
+  noCascade: boolean
+  arcing: boolean
+  seeking: boolean
+  thrown: number
 }
 
 export type WeaponFireMode = 'skirmish' | 'barrage' | 'overwatch'
@@ -651,6 +661,16 @@ export function inspectWeaponTags(
     ap: false,
     accurate: 0,
     inaccurate: 0,
+    limited: 0,
+    recharge: 0,
+    dangerZone: false,
+    indestructible: false,
+    mod: false,
+    ai: false,
+    noCascade: false,
+    arcing: false,
+    seeking: false,
+    thrown: 0,
   }
 
   if (size) {
@@ -706,14 +726,130 @@ export function inspectWeaponTags(
     } else if (id === 'tg_accurate' || /\baccurate\b|\bprecis[ao]\b/.test(name)) {
       summary.accurate += Math.max(1, extractTagNumber(tag, 1))
     }
+
+    if (id === 'tg_limited' || /\blimited\b|\blimitado\b/.test(name)) {
+      const val = extractTagNumber(tag, 1)
+      if (val > summary.limited) summary.limited = val
+    }
+
+    if (id === 'tg_recharge' || /\brecharge\b|\brecarga\b/.test(name)) {
+      const val = extractTagNumber(tag, 5)
+      if (val > summary.recharge) summary.recharge = val
+    }
+
+    if (id === 'tg_danger_zone' || /danger[\s-]*zone|zona[\s-]*de[\s-]*perigo/.test(name)) {
+      summary.dangerZone = true
+    }
+
+    if (id === 'tg_indestructible' || /indestructible|indestrutivel/.test(name)) {
+      summary.indestructible = true
+    }
+
+    if (id === 'tg_mod' || /\bmod\b|\bmodificacao\b/.test(name)) {
+      summary.mod = true
+    }
+
+    if (id === 'tg_ai' || /\bai\b|\bia\b/.test(name)) {
+      summary.ai = true
+    }
+
+    if (id === 'tg_no_cascade' || /no[\s-]*cascade|sem[\s-]*cascata/.test(name)) {
+      summary.noCascade = true
+    }
+
+    if (id === 'tg_arcing' || /\barcing\b|\barco\b/.test(name)) {
+      summary.arcing = true
+    }
+
+    if (id === 'tg_seeking' || /\bseeking\b|\bguiad[ao]\b/.test(name)) {
+      summary.seeking = true
+    }
+
+    if (id === 'tg_thrown' || /\bthrown\b|\barremessavel\b/.test(name)) {
+      const val = extractTagNumber(tag, 5)
+      if (val > summary.thrown) summary.thrown = val
+    }
   }
 
   return summary
 }
 
+export const inspectEquipmentTags = inspectWeaponTags
+
+/** Calcula cargas máximas de item Limitado: `base + floor(Engenharia / 2)`. */
+export function calcLimitedMaxUses(baseLimited: number, eng: number): number {
+  const base = Math.max(0, Math.trunc(baseLimited))
+  if (base <= 0) return 0
+  return base + Math.floor(Math.max(0, Math.trunc(eng)) / 2)
+}
+
+/** Verifica se o mecha/NPC está na Zona de Perigo (`Calor >= ceil(heatcap / 2)`). */
+export function isInDangerZone(heat: number, heatcap: number): boolean {
+  if (!Number.isFinite(heatcap) || heatcap <= 0) return false
+  return heat >= Math.ceil(heatcap / 2)
+}
+
+/** Verifica se uma arma/sistema pode ser escolhido como alvo de destruição aleatória. */
+export function isDestroyableEquipment(opts: {
+  destroyed: boolean
+  tags?: WeaponTagLike[]
+  usesRemaining?: number
+}): boolean {
+  if (opts.destroyed) return false
+  const summary = inspectWeaponTags(opts.tags ?? [])
+  if (summary.indestructible || summary.mod) return false
+  if (summary.limited > 0 && opts.usesRemaining !== undefined && opts.usesRemaining <= 0) {
+    return false
+  }
+  return true
+}
+
+export interface RechargeCandidate {
+  key: string
+  name: string
+  threshold: number
+  charged: boolean
+  destroyed?: boolean
+}
+
+export interface BatchRechargeResult {
+  roll: number
+  checkedCount: number
+  rechargedKeys: string[]
+  items: Array<{ key: string; name: string; threshold: number; recharged: boolean }>
+}
+
 /**
- * Valida se uma arma pode ser disparada considerando suas tags (`LOADING`, `SUPERHEAVY`, `ORDNANCE`),
- * estado atual (`loaded`, `destroyed`), modo de ataque e economia de turno.
+ * Regra oficial de Recarga X+: uma única rolagem de 1d6 no início do turno
+ * testa todos os equipamentos/habilidades gastos simultaneamente.
+ */
+export function rollBatchRecharge(
+  candidates: RechargeCandidate[],
+  rng: RngFn = Math.random
+): BatchRechargeResult {
+  const pending = candidates.filter((c) => !c.charged && !c.destroyed && c.threshold > 0)
+  if (pending.length === 0) {
+    return { roll: 0, checkedCount: 0, rechargedKeys: [], items: [] }
+  }
+  const roll = rollDie(6, rng)
+  const items = pending.map((c) => ({
+    key: c.key,
+    name: c.name,
+    threshold: c.threshold,
+    recharged: roll >= c.threshold,
+  }))
+  return {
+    roll,
+    checkedCount: items.length,
+    rechargedKeys: items.filter((i) => i.recharged).map((i) => i.key),
+    items,
+  }
+}
+
+/**
+ * Valida se uma arma pode ser disparada considerando suas tags (`LOADING`, `LIMITED`,
+ * `DANGER ZONE`, `SUPERHEAVY`, `ORDNANCE`), estado atual (`loaded`, `destroyed`),
+ * modo de ataque e economia de turno.
  */
 export function canFireWeaponWithTags(
   summary: WeaponTagSummary,
@@ -722,6 +858,8 @@ export function canFireWeaponWithTags(
     destroyed: boolean
     mode: WeaponFireMode
     economy: ExtendedTurnEconomy
+    usesRemaining?: number
+    inDangerZone?: boolean
   }
 ): ActionCheckResult {
   if (opts.destroyed) {
@@ -730,6 +868,14 @@ export function canFireWeaponWithTags(
 
   if (summary.loading && !opts.loaded) {
     return { allowed: false, reason: 'Descarregada (recarregue com Estabilizar)' }
+  }
+
+  if (summary.limited > 0 && opts.usesRemaining !== undefined && opts.usesRemaining <= 0) {
+    return { allowed: false, reason: 'Sem cargas restantes (Limitado)' }
+  }
+
+  if (summary.dangerZone && opts.inDangerZone === false) {
+    return { allowed: false, reason: 'Requer Zona de Perigo (Calor ≥ metade do cap)' }
   }
 
   if (summary.superheavy && (opts.mode === 'skirmish' || opts.mode === 'overwatch')) {

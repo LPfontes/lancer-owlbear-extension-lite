@@ -17,21 +17,24 @@
   --primary: #b10012;
   --active: #d93f4e;
   --accent: #dd5562;
-  --secondary: #48a6a7;
+  --secondary: #3646bb;
   --tertiary: #99941e;
   --highlight: #e4e5d1;
 
   --text: #c9cba3;
   --stark: #ffffff;
-  --subtle: #9e9e9e;
+  --subtle: #ebebeb;
   --anti: #000000;
 
-  --error: #e84855;
-  --warning: #f3de2c;
-  --success: #78c091;
+  --error: #f76975;
+  --warning: #ff6565;
+  --success: #6cfd9f;
   --info: #0072bb;
 
   --weapon: #233943;
+  --action-quick: #3949AB;
+  --action-full: #283593;
+  --action-overcharge: #ff8a3d;
   --action-downtime: #37474f;
   --action-reaction: #512da8;
 

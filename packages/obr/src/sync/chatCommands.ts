@@ -1,6 +1,6 @@
 import { rollDamageExpression, rollLancerD20 } from '@lancer-lite/engine'
 
-export type TableChatCategory = 'chat' | 'attack' | 'damage' | 'check' | 'structure' | 'heat' | 'system' | 'whisper'
+export type TableChatCategory = 'chat' | 'roll' | 'attack' | 'damage' | 'check' | 'structure' | 'heat' | 'system' | 'whisper'
 
 export interface TableChatMessage {
   id: string

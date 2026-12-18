@@ -1,4 +1,5 @@
 <script lang="ts">
+  import '../../styles/actionDialogs.css'
   import type { ActiveSystemView, ActiveWeaponView } from '@lancer-lite/engine'
 
   export interface InvadeOptionItem {
@@ -114,28 +115,28 @@
   }
 </script>
 
-<div class="dlg-backdrop" role="dialog" aria-modal="true" aria-label="Invadir">
-  <div class="dlg-card">
-    <header class="toolbar-hdr">
-      <div class="toolbar-title">
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="-11.5 780.5 24 24" class="tb-icon">
+<div class="adlg-backdrop" role="dialog" aria-modal="true" aria-label="Invadir">
+  <div class="adlg-card">
+    <header class="adlg-toolbar">
+      <div class="adlg-title">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="-11.5 780.5 24 24" class="adlg-tb-icon">
           <path d="M-7.15,799.77l-0.26-0.27l-2.09-2.08v-9.85l2.35-2.35h15.3l2.35,2.35v9.85l-2.35,2.35H-7.15z M-6.4,797.95H7.4l1.29-1.28 v-8.34l-1.29-1.28H-6.39l-1.29,1.28v8.34L-6.4,797.95z M-4.84,796.78l-1.29-1.29l2.99-2.99l-2.99-2.99l1.29-1.28l4.28,4.28 L-4.84,796.78z M2.38,796.46l-2.73-7.27l1.7-0.64l2.73,7.27L2.38,796.46z M6.02,796.46l-2.73-7.27l1.7-0.64l2.73,7.27L6.02,796.46z" />
         </svg>
         <span>Invadir</span>
       </div>
-      <button type="button" class="tb-close" aria-label="Fechar" onclick={onCancel}>×</button>
+      <button type="button" class="adlg-close" aria-label="Fechar" onclick={onCancel}>×</button>
     </header>
 
-    <div class="hud-container">
+    <div class="adlg-body">
       <!-- Intro Header -->
-      <div class="intro-card">
-        <div class="intro-left">
-          <div class="intro-title">Invadir — Ataque Tecnológico</div>
-          <div class="intro-desc">
+      <div class="adlg-intro">
+        <div class="adlg-intro-left">
+          <div class="adlg-intro-title">Invadir — Ataque Tecnológico</div>
+          <div class="adlg-intro-desc">
             Faça um ataque tecnológico contra um personagem dentro dos seus Sensores. Em caso de acerto, o alvo sofre +2 Calor e o efeito da opção escolhida.
           </div>
         </div>
-        <span class="act-chip">Rápida</span>
+        <span class="adlg-chip">Rápida</span>
       </div>
 
       <div class="invade-grid">
@@ -186,21 +187,21 @@
             <div class="ab-sub-row">
               <span class="ab-formula">1d20 + Ataque Tecnológico vs Def-E do Alvo</span>
               {#if rolledOptIds.includes(currentOption.id)}
-                <span class="rolled-badge mono">ATAQUE ROLADO</span>
+                <span class="adlg-rolled-badge mono">ATAQUE ROLADO</span>
               {/if}
             </div>
-            <button type="button" class="btn-tech-attack" onclick={openAttackRoll}>
+            <button type="button" class="adlg-btn-tech-attack" onclick={openAttackRoll}>
               Ataque Tecnológico
             </button>
           </div>
         </div>
       </div>
 
-      <hr class="hud-divider" />
+      <hr class="adlg-divider" />
 
-      <div class="hud-footer">
-        <button type="button" class="btn-cancel" onclick={onCancel}>Cancelar</button>
-        <button type="button" class="btn-confirm" onclick={handleConfirm}>
+      <div class="adlg-footer">
+        <button type="button" class="adlg-btn-cancel" onclick={onCancel}>Cancelar</button>
+        <button type="button" class="adlg-btn-confirm" onclick={handleConfirm}>
           Concluir Invasão
         </button>
       </div>
@@ -209,122 +210,6 @@
 </div>
 
 <style>
-  .dlg-backdrop {
-    position: fixed;
-    inset: 0;
-    background: rgba(0, 0, 0, 0.72);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 10px;
-    z-index: 100;
-  }
-
-  .dlg-card {
-    width: 100%;
-    max-width: 560px;
-    max-height: 92vh;
-    display: flex;
-    flex-direction: column;
-    background: var(--surface);
-    border: 1px solid var(--panel-border);
-    border-radius: 0;
-    color: var(--stark);
-  }
-
-  .toolbar-hdr {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    height: 36px;
-    padding: 0 10px;
-    background: var(--secondary);
-    color: var(--stark);
-    flex-shrink: 0;
-  }
-
-  .toolbar-title {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 12px;
-    font-weight: 800;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-  }
-
-  .tb-icon {
-    width: 16px;
-    height: 16px;
-    fill: currentColor;
-  }
-
-  .tb-close {
-    width: 24px;
-    height: 24px;
-    border: 1px solid rgba(255, 255, 255, 0.35);
-    background: transparent;
-    color: var(--stark);
-    font-size: 15px;
-    font-weight: 700;
-    line-height: 1;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-  }
-
-  .tb-close:hover {
-    background: rgba(0, 0, 0, 0.25);
-  }
-
-  .hud-container {
-    padding: 10px 12px;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    overflow-y: auto;
-  }
-
-  .intro-card {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    padding: 8px 10px;
-    background: var(--panel);
-    border: 1px solid var(--panel-border);
-  }
-
-  .intro-left {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    min-width: 0;
-  }
-
-  .intro-title {
-    font-size: 13px;
-    font-weight: 800;
-    color: var(--stark);
-  }
-
-  .intro-desc {
-    font-size: 11px;
-    color: var(--subtle);
-    line-height: 1.35;
-  }
-
-  .act-chip {
-    flex-shrink: 0;
-    padding: 3px 8px;
-    background: var(--secondary);
-    color: var(--stark);
-    font-size: 10px;
-    font-weight: 800;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-  }
-
   .invade-grid {
     display: grid;
     grid-template-columns: 185px 1fr;
@@ -502,77 +387,5 @@
   .ab-formula {
     font-size: 11px;
     color: var(--subtle);
-  }
-
-  .rolled-badge {
-    padding: 1px 5px;
-    background: var(--surface);
-    border: 1px solid var(--success);
-    color: var(--success);
-    font-size: 9px;
-    font-weight: 800;
-  }
-
-  .btn-tech-attack {
-    width: 100%;
-    height: 30px;
-    border: 1px solid var(--secondary);
-    background: var(--secondary);
-    color: var(--stark);
-    font-size: 11px;
-    font-weight: 800;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-  }
-
-  .btn-tech-attack:hover {
-    background: var(--info);
-    border-color: var(--info);
-  }
-
-  .hud-divider {
-    border: none;
-    border-top: 1px solid var(--panel-border);
-    margin: 2px 0;
-  }
-
-  .hud-footer {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-  }
-
-  .btn-cancel,
-  .btn-confirm {
-    height: 32px;
-    padding: 0 14px;
-    border: 1px solid var(--panel-border);
-    border-radius: 0;
-    font-size: 11px;
-    font-weight: 800;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-  }
-
-  .btn-cancel {
-    background: var(--bg);
-    color: var(--subtle);
-  }
-
-  .btn-cancel:hover {
-    background: var(--surface-hover);
-    color: var(--stark);
-  }
-
-  .btn-confirm {
-    background: var(--secondary);
-    border-color: var(--secondary);
-    color: var(--stark);
-  }
-
-  .btn-confirm:hover {
-    background: var(--info);
-    border-color: var(--info);
   }
 </style>

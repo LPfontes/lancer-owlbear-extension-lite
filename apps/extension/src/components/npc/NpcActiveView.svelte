@@ -4,8 +4,11 @@
     addConditionLabel,
     evaluateStatusEffects,
     hydrateNpcSheet,
+    inspectEquipmentTags,
+    isInDangerZone,
     removeConditionByCanonical,
     resolveBurnEndTurn,
+    rollBatchRecharge,
     rollDamageExpression,
     rollLancerD20,
     type ActiveNpcFeatureView,
@@ -30,6 +33,7 @@
   } from '../../lib/storage/localDb.ts'
   import { publishCombatChatRoll } from '../../lib/obr/runtime.ts'
   import { buildD20VisualDice } from '../../lib/dice3d/dice3dStore.ts'
+  import { formatDamageListPt, formatRangeListPt } from '../../lib/lancerTerms.ts'
   import MechStatsHud from '../hud/MechStatsHud.svelte'
   import StatusConditionsGrid from '../hud/StatusConditionsGrid.svelte'
   import PendingCheckBanner from '../hud/PendingCheckBanner.svelte'
@@ -65,6 +69,7 @@
     cover: 'none',
     conditions: [],
     recharged: {},
+    limitedUses: {},
     pendingChecks: [],
     meltdown: null,
   })
@@ -85,12 +90,12 @@
 
   function formatNpcDamage(f: ActiveNpcFeatureView): string {
     if (!f.damage || f.damage.length === 0) return ''
-    return f.damage.map((d) => `${d.val} ${d.type}`).join(' + ')
+    return formatDamageListPt(f.damage, '')
   }
 
   function formatNpcRange(f: ActiveNpcFeatureView): string {
     if (!f.range || f.range.length === 0) return ''
-    return f.range.map((r) => `${r.type} ${r.val}`).join(', ')
+    return formatRangeListPt(f.range, '')
   }
 
   async function flushSave() {
@@ -174,6 +179,7 @@
           combat = {
             ...parsed,
             cover: parsed.cover ?? 'none',
+            limitedUses: parsed.limitedUses ?? {},
             pendingChecks: parsed.pendingChecks ?? [],
             meltdown: parsed.meltdown ?? null,
           }
@@ -189,6 +195,7 @@
             cover: 'none',
             conditions: [...hydrated.statuses],
             recharged: {},
+            limitedUses: {},
             pendingChecks: [],
             meltdown: null,
           }
@@ -392,12 +399,115 @@
     notice = `${f.name}: ${res.total}${dmg ? ` (${dmg})` : ''}${autoNote}`
   }
 
-  async function rollRecharge(featId: string, featName: string, threshold = 5) {
+  let inDangerZone = $derived(
+    npc ? isInDangerZone(combat.heat, npc.vitals.heatcap) : false
+  )
+
+  function featureKey(f: ActiveNpcFeatureView, idx: number): string {
+    return `${f.id}_${idx}`
+  }
+
+  function getFeatureRechargeThreshold(f: ActiveNpcFeatureView): number {
+    if (typeof f.recharge === 'number' && f.recharge > 0) return f.recharge
+    return inspectEquipmentTags(f.tags ?? []).recharge
+  }
+
+  function getFeatureLimitedState(f: ActiveNpcFeatureView, idx: number): { max: number; remaining: number } | null {
+    const tagSummary = inspectEquipmentTags(f.tags ?? [])
+    const max = tagSummary.limited > 0 ? tagSummary.limited : f.maxUses && f.maxUses > 0 ? f.maxUses : 0
+    if (max <= 0) return null
+    const k = featureKey(f, idx)
+    const stored = combat.limitedUses?.[k]
+    const remaining =
+      typeof stored === 'number'
+        ? Math.max(0, Math.min(max, stored))
+        : typeof f.uses === 'number'
+          ? Math.max(0, Math.min(max, f.uses))
+          : max
+    return { max, remaining }
+  }
+
+  function setFeatureLimitedUses(f: ActiveNpcFeatureView, idx: number, max: number, n: number) {
+    if (readOnly || max <= 0) return
+    const k = featureKey(f, idx)
+    const cur = combat.limitedUses?.[k] ?? max
+    const next = cur === 1 && n === 1 ? 0 : Math.max(0, Math.min(max, n))
+    combat.limitedUses = { ...(combat.limitedUses ?? {}), [k]: next }
+    scheduleSave()
+    notice = `${f.name}: usos ${next}/${max}.`
+  }
+
+  function resetFeatureLimitedUses(f: ActiveNpcFeatureView, idx: number, max: number) {
+    if (readOnly || max <= 0) return
+    const k = featureKey(f, idx)
+    combat.limitedUses = { ...(combat.limitedUses ?? {}), [k]: max }
+    scheduleSave()
+    notice = `${f.name}: usos restaurados (${max}/${max}).`
+  }
+
+  function isFeatureCharged(f: ActiveNpcFeatureView, idx: number): boolean {
+    const k = featureKey(f, idx)
+    return combat.recharged[k] !== false && combat.recharged[f.id] !== false
+  }
+
+  function toggleFeatureCharged(f: ActiveNpcFeatureView, idx: number) {
+    if (readOnly) return
+    const k = featureKey(f, idx)
+    const nextVal = !isFeatureCharged(f, idx)
+    combat.recharged = { ...combat.recharged, [k]: nextVal, [f.id]: nextVal }
+    scheduleSave()
+    notice = `${f.name}: ${nextVal ? 'Recarregada / Pronta' : 'Gasta'}.`
+  }
+
+  async function rollAllRecharges() {
+    if (!npc) return
+    const candidates = npc.features
+      .map((f, idx) => ({
+        key: featureKey(f, idx),
+        id: f.id,
+        name: f.name,
+        threshold: getFeatureRechargeThreshold(f),
+        charged: isFeatureCharged(f, idx),
+        destroyed: f.destroyed,
+      }))
+      .filter((c) => c.threshold > 0 && !c.charged && !c.destroyed)
+
+    if (candidates.length === 0) {
+      notice = 'Nenhuma habilidade com Recarga X+ está gasta.'
+      return
+    }
+
+    const res = rollBatchRecharge(candidates)
+    const nextMap = { ...combat.recharged }
+    for (const c of candidates) {
+      if (res.rechargedKeys.includes(c.key)) {
+        nextMap[c.key] = true
+        nextMap[c.id] = true
+      }
+    }
+    combat.recharged = nextMap
+    scheduleSave()
+
+    const itemNotes = res.items
+      .map((i) => `${i.name} (${i.threshold}+): ${i.recharged ? 'RECARREGADA' : 'Falhou'}`)
+      .join(' · ')
+    notice = `Recarga 1d6 = ${res.roll} (${res.rechargedKeys.length}/${res.checkedCount} recarregada(s))`
+    await publishCombatChatRoll({
+      category: 'system',
+      title: `Recarga de Turno (${npc.name})`,
+      detail: `1d6 = ${res.roll} · ${itemNotes}`,
+      rollTotal: res.roll,
+      actorName: npc.name,
+      visualDice: [{ sides: 6, value: res.roll, role: 'check' }],
+    })
+  }
+
+  async function rollRecharge(featKey: string, featId: string, featName: string, threshold = 5) {
     if (!npc) return
     const r = rollDamageExpression('1d6')
     const success = r.total >= threshold
     if (success && !readOnly) {
-      combat.recharged = { ...combat.recharged, [featId]: true }
+      combat.recharged = { ...combat.recharged, [featKey]: true, [featId]: true }
       scheduleSave()
     }
     await publishCombatChatRoll({
@@ -565,6 +675,9 @@
             </button>
           {/each}
           <span class="type-pill">{npc.npcType.toUpperCase()}</span>
+          {#if inDangerZone}
+            <span class="dz-pill mono">ZONA DE PERIGO</span>
+          {/if}
         </div>
 
         <div class="acc-control">
@@ -639,10 +752,31 @@
       {#if activeTab === 'features'}
         <div class="feat-list">
           {#each npc.features as f, i (`${f.id}_${i}`)}
+            {@const fKey = featureKey(f, i)}
+            {@const rechargeReq = getFeatureRechargeThreshold(f)}
+            {@const charged = isFeatureCharged(f, i)}
+            {@const fLim = getFeatureLimitedState(f, i)}
             <article class="feat-card">
               <div class="feat-head">
                 <div>
-                  <div class="feat-name">{f.name}</div>
+                  <div class="feat-name">
+                    {f.name}
+                    {#if rechargeReq > 0}
+                      <button
+                        type="button"
+                        class="recharge-ind-btn mono"
+                        class:is-spent={!charged}
+                        disabled={readOnly}
+                        title={charged ? `Recarga ${rechargeReq}+ pronta (clique para marcar como gasta)` : `Gasta · Recarga ${rechargeReq}+ (clique para forçar recarga)`}
+                        onclick={() => toggleFeatureCharged(f, i)}
+                      >
+                        <svg viewBox="0 0 24 24" class="recharge-ind-svg" aria-hidden="true">
+                          <path d="M17.65,6.35C16.2,4.9 14.21,4 12,4A8,8 0 0,0 4,12A8,8 0 0,0 12,20C15.73,20 18.84,17.45 19.73,14H17.65C16.83,16.33 14.61,18 12,18A6,6 0 0,1 6,12A6,6 0 0,1 12,6C13.66,6 15.14,6.69 16.22,7.78L13,11H20V4L17.65,6.35Z" />
+                        </svg>
+                        <span>{charged ? `PRONTO (${rechargeReq}+)` : `RECARGAR ${rechargeReq}+`}</span>
+                      </button>
+                    {/if}
+                  </div>
                   <div class="feat-meta mono">
                     {f.type}
                     {#if f.attackBonus !== undefined} · ATQ +{f.attackBonus}{/if}
@@ -651,6 +785,43 @@
                   </div>
                 </div>
                 <div class="feat-actions">
+                  {#if fLim}
+                    <div class="hex-uses-bar" title={`Usos disponíveis: ${fLim.remaining}/${fLim.max}`}>
+                      {#each Array.from({ length: fLim.max }, (_, idx) => idx + 1) as n (n)}
+                        {@const filled = n <= fLim.remaining}
+                        <button
+                          type="button"
+                          class="hex-pip-btn"
+                          class:is-filled={filled}
+                          disabled={readOnly}
+                          aria-label={`Definir ${n} usos de ${f.name}`}
+                          onclick={() => setFeatureLimitedUses(f, i, fLim.max, n)}
+                        >
+                          <svg viewBox="0 0 24 24" class="hex-svg" aria-hidden="true">
+                            {#if filled}
+                              <path d="M21 16.5C21 16.88 20.79 17.21 20.47 17.38L12.57 21.82C12.41 21.94 12.21 22 12 22S11.59 21.94 11.43 21.82L3.53 17.38C3.21 17.21 3 16.88 3 16.5V7.5C3 7.12 3.21 6.79 3.53 6.62L11.43 2.18C11.59 2.06 11.79 2 12 2S12.41 2.06 12.57 2.18L20.47 6.62C20.79 6.79 21 7.12 21 7.5V16.5Z" />
+                            {:else}
+                              <path d="M21 16.5C21 16.88 20.79 17.21 20.47 17.38L12.57 21.82C12.41 21.94 12.21 22 12 22S11.59 21.94 11.43 21.82L3.53 17.38C3.21 17.21 3 16.88 3 16.5V7.5C3 7.12 3.21 6.79 3.53 6.62L11.43 2.18C11.59 2.06 11.79 2 12 2S12.41 2.06 12.57 2.18L20.47 6.62C20.79 6.79 21 7.12 21 7.5V16.5M12 4.15L5 8.09V15.91L12 19.85L19 15.91V8.09L12 4.15Z" />
+                            {/if}
+                          </svg>
+                        </button>
+                      {/each}
+                      {#if !readOnly}
+                        <button
+                          type="button"
+                          class="hex-reset-btn"
+                          disabled={fLim.remaining >= fLim.max}
+                          title="Restaurar usos"
+                          aria-label={`Restaurar usos de ${f.name}`}
+                          onclick={() => resetFeatureLimitedUses(f, i, fLim.max)}
+                        >
+                          <svg viewBox="0 0 24 24" class="hex-reset-svg" aria-hidden="true">
+                            <path d="M17.65,6.35C16.2,4.9 14.21,4 12,4A8,8 0 0,0 4,12A8,8 0 0,0 12,20C15.73,20 18.84,17.45 19.73,14H17.65C16.83,16.33 14.61,18 12,18A6,6 0 0,1 6,12A6,6 0 0,1 12,6C13.66,6 15.14,6.69 16.22,7.78L13,11H20V4L17.65,6.35Z" />
+                          </svg>
+                        </button>
+                      {/if}
+                    </div>
+                  {/if}
                   {#if f.attackBonus !== undefined || f.type === 'Weapon' || f.type === 'Tech'}
                     <button type="button" class="btn btn-primary btn-xs" onclick={() => void rollNpcAttack(f)}>
                       Rolar
@@ -659,10 +830,10 @@
                   <button
                     type="button"
                     class="btn btn-xs"
-                    onclick={() => void rollRecharge(f.id, f.name, 5)}
-                    title="Rolar 1d6 para recarga (5+)"
+                    onclick={() => void rollRecharge(fKey, f.id, f.name, rechargeReq || 5)}
+                    title={`Rolar 1d6 para recarga (${rechargeReq || 5}+)`}
                   >
-                    Recarga
+                    Recarga {rechargeReq > 0 ? `${rechargeReq}+` : ''}
                   </button>
                   <button
                     type="button"
@@ -717,6 +888,9 @@
     <footer class="npc-footer">
       <button type="button" class="btn footer-btn" onclick={onBack}>Voltar</button>
       {#if !readOnly}
+        <button type="button" class="btn footer-btn" onclick={() => void rollAllRecharges()} title="Rola 1d6 único para todas as habilidades Recarga X+ gastas">
+          Recarga (1d6)
+        </button>
         <button type="button" class="btn footer-btn" onclick={() => void stabilizeNpc()}>
           Estabilizar NPC
         </button>
@@ -788,6 +962,106 @@
     padding: 2px 6px;
     border: 1px solid var(--panel-border);
     color: var(--secondary);
+  }
+
+  .dz-pill {
+    font-size: 10px;
+    font-weight: 800;
+    padding: 2px 6px;
+    border: 1px solid var(--error);
+    color: var(--error);
+  }
+
+  .recharge-ind-btn {
+    margin-left: 6px;
+    padding: 1px 6px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    background: var(--panel);
+    border: 1px solid var(--success);
+    color: var(--success);
+    font-size: 9px;
+    font-weight: 800;
+    vertical-align: middle;
+  }
+
+  .recharge-ind-btn.is-spent {
+    background: var(--primary);
+    border-color: var(--warning);
+    color: var(--stark);
+  }
+
+  .recharge-ind-svg {
+    width: 12px;
+    height: 12px;
+    fill: currentColor;
+  }
+
+  .hex-uses-bar {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 1px 4px;
+    background: var(--bg);
+    border: 1px solid var(--panel-border);
+  }
+
+  .hex-pip-btn {
+    width: 17px;
+    height: 17px;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: var(--subtle);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+  }
+
+  .hex-pip-btn.is-filled {
+    color: var(--secondary);
+  }
+
+  .hex-pip-btn:hover:not(:disabled) {
+    color: var(--stark);
+  }
+
+  .hex-svg {
+    width: 15px;
+    height: 15px;
+    fill: currentColor;
+  }
+
+  .hex-reset-btn {
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    margin-left: 2px;
+    border: 1px solid var(--panel-border);
+    background: var(--surface);
+    color: var(--subtle);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+  }
+
+  .hex-reset-btn:hover:not(:disabled) {
+    color: var(--stark);
+    border-color: var(--secondary);
+  }
+
+  .hex-reset-btn:disabled {
+    opacity: 0.35;
+    cursor: default;
+  }
+
+  .hex-reset-svg {
+    width: 12px;
+    height: 12px;
+    fill: currentColor;
   }
 
   .notice-strip {

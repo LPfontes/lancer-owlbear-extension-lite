@@ -8,6 +8,9 @@
   } from '../../lib/dice3d/dice3dStore.ts'
   import type { Dice3DRenderer } from '../../lib/dice3d/dice3dEngine.ts'
 
+  const TRAY_WIDTH = 300
+  const TRAY_HEIGHT = 250
+
   let enabled = $state(isDice3DEnabled())
   let visible = $state(false)
   let settled = $state(false)
@@ -15,6 +18,8 @@
   let canvasEl = $state<HTMLCanvasElement | null>(null)
 
   let renderer: Dice3DRenderer | null = null
+  let rendererCanvas: HTMLCanvasElement | null = null
+  let rollSeq = 0
   let hideTimer: ReturnType<typeof setTimeout> | null = null
 
   function clearHideTimer() {
@@ -29,20 +34,51 @@
     visible = false
   }
 
+  function resetRenderer() {
+    renderer?.dispose()
+    renderer = null
+    rendererCanvas = null
+  }
+
+  function attachContextLostGuard(canvas: HTMLCanvasElement) {
+    canvas.addEventListener(
+      'webglcontextlost',
+      (e) => {
+        e.preventDefault()
+        resetRenderer()
+      },
+      { once: true }
+    )
+  }
+
   async function playRoll(event: Dice3DRollEvent) {
     if (!enabled) return
+    const token = ++rollSeq
     clearHideTimer()
     currentRoll = event
     settled = false
     visible = true
 
     await tick()
-    if (!canvasEl) return
+    if (token !== rollSeq || !canvasEl) return
+
+    if (renderer && rendererCanvas !== canvasEl) {
+      resetRenderer()
+    }
 
     if (!renderer) {
       const { Dice3DRenderer } = await import('../../lib/dice3d/dice3dEngine.ts')
-      if (!canvasEl) return
-      renderer = await Dice3DRenderer.create(canvasEl, 236, 200)
+      if (token !== rollSeq || !canvasEl) return
+      const created = await Dice3DRenderer.create(canvasEl, TRAY_WIDTH, TRAY_HEIGHT)
+      if (token !== rollSeq) {
+        created?.dispose()
+        return
+      }
+      renderer = created
+      if (renderer && canvasEl) {
+        rendererCanvas = canvasEl
+        attachContextLostGuard(canvasEl)
+      }
     }
 
     if (!renderer) {
@@ -51,6 +87,7 @@
     }
 
     await renderer.rollDice(event.dice, () => {
+      if (token !== rollSeq) return
       settled = true
       clearHideTimer()
       hideTimer = setTimeout(() => {
@@ -72,18 +109,19 @@
       unsubRolls()
       unsubPref()
       clearHideTimer()
-      renderer?.dispose()
-      renderer = null
+      resetRenderer()
     }
   })
 </script>
 
-{#if visible && currentRoll}
+{#if currentRoll}
   <button
     type="button"
     class="dice3d-tray"
+    class:is-hidden={!visible}
     class:is-crit={Boolean(currentRoll.isCrit)}
     aria-live="polite"
+    aria-hidden={!visible}
     title="Clique para fechar a bandeja 3D"
     onclick={dismissTray}
   >
@@ -93,7 +131,7 @@
     </div>
 
     <div class="tray-canvas-wrap">
-      <canvas bind:this={canvasEl} width="236" height="200" class="tray-canvas"></canvas>
+      <canvas bind:this={canvasEl} width={TRAY_WIDTH} height={TRAY_HEIGHT} class="tray-canvas"></canvas>
     </div>
 
     <div class="tray-foot mono">
@@ -116,7 +154,8 @@
     position: fixed;
     right: 10px;
     bottom: 44px;
-    width: 238px;
+    width: 302px;
+    max-width: calc(100vw - 20px);
     padding: 0;
     background: var(--bg);
     border: 1px solid var(--panel-border);
@@ -128,6 +167,10 @@
     display: flex;
     flex-direction: column;
     text-align: left;
+  }
+
+  .dice3d-tray.is-hidden {
+    display: none;
   }
 
   .dice3d-tray.is-crit {
@@ -160,16 +203,16 @@
   }
 
   .tray-canvas-wrap {
-    width: 236px;
-    height: 200px;
+    width: 100%;
+    height: 250px;
     background: var(--bg);
     display: block;
     overflow: hidden;
   }
 
   .tray-canvas {
-    width: 236px;
-    height: 200px;
+    width: 100%;
+    height: 250px;
     display: block;
   }
 

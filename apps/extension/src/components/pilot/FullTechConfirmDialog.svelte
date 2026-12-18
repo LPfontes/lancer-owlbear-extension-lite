@@ -1,4 +1,5 @@
 <script lang="ts">
+  import '../../styles/actionDialogs.css'
   import type { ActiveSystemView, ActiveWeaponView } from '@lancer-lite/engine'
 
   interface QuickTechOption {
@@ -237,28 +238,28 @@
   }
 </script>
 
-<div class="dlg-backdrop" role="dialog" aria-modal="true" aria-label="Programar Completo">
-  <div class="dlg-card">
-    <header class="toolbar-hdr">
-      <div class="toolbar-title">
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="-11.5 780.5 24 24" class="tb-icon">
+<div class="adlg-backdrop" role="dialog" aria-modal="true" aria-label="Programar Completo">
+  <div class="adlg-card is-wide">
+    <header class="adlg-toolbar is-full">
+      <div class="adlg-title">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="-11.5 780.5 24 24" class="adlg-tb-icon">
           <path d="M-7.15,799.77l-2.35-2.35v-9.85l2.35-2.35h15.3l2.35,2.35v9.85l-2.35,2.35H-7.15z M-4.84,796.78l4.28-4.28l-4.28-4.28 l-1.29,1.28l2.99,2.99l-2.99,2.99L-4.84,796.78z M2.37,796.46l1.71-0.64l-2.73-7.27l-1.71,0.64L2.37,796.46z M6.01,796.46l1.71-0.64 l-2.73-7.27l-1.7,0.64L6.01,796.46z" />
         </svg>
         <span>Programar Completo</span>
       </div>
-      <button type="button" class="tb-close" aria-label="Fechar" onclick={onCancel}>×</button>
+      <button type="button" class="adlg-close" aria-label="Fechar" onclick={onCancel}>×</button>
     </header>
 
-    <div class="hud-container">
+    <div class="adlg-body">
       <!-- Header -->
-      <div class="intro-card">
-        <div class="intro-left">
-          <div class="intro-title">Programar Completo</div>
-          <div class="intro-desc">
+      <div class="adlg-intro">
+        <div class="adlg-intro-left">
+          <div class="adlg-intro-title">Programar Completo</div>
+          <div class="adlg-intro-desc">
             Escolha duas opções de Programar Rápido (pode repetir a mesma opção) ou uma opção que exija Programar Completo para ativar.
           </div>
         </div>
-        <span class="act-chip">Ação Completa</span>
+        <span class="adlg-chip is-full">Ação Completa</span>
       </div>
 
       <!-- Mode Toggle -->
@@ -343,11 +344,11 @@
                   <span class="as-meta mono">Sensores {sensorRange} // {signedTechBonus}</span>
                 </div>
                 {#if rolledSlotKeys.includes('fulltech_1')}
-                  <span class="rolled-badge mono">ATAQUE ROLADO</span>
+                  <span class="adlg-rolled-badge mono">ATAQUE ROLADO</span>
                 {/if}
                 <button
                   type="button"
-                  class="btn-tech-attack"
+                  class="adlg-btn-tech-attack"
                   onclick={() =>
                     openAttackForSlot(
                       1,
@@ -391,11 +392,11 @@
                   <span class="as-meta mono">Sensores {sensorRange} // {signedTechBonus}</span>
                 </div>
                 {#if rolledSlotKeys.includes('fulltech_2')}
-                  <span class="rolled-badge mono">ATAQUE ROLADO</span>
+                  <span class="adlg-rolled-badge mono">ATAQUE ROLADO</span>
                 {/if}
                 <button
                   type="button"
-                  class="btn-tech-attack"
+                  class="adlg-btn-tech-attack"
                   onclick={() =>
                     openAttackForSlot(
                       2,
@@ -440,11 +441,11 @@
                   <span class="as-meta mono">Sensores {sensorRange} // {signedTechBonus}</span>
                 </div>
                 {#if rolledSlotKeys.includes('fulltech_full')}
-                  <span class="rolled-badge mono">ATAQUE ROLADO</span>
+                  <span class="adlg-rolled-badge mono">ATAQUE ROLADO</span>
                 {/if}
                 <button
                   type="button"
-                  class="btn-tech-attack"
+                  class="adlg-btn-tech-attack"
                   onclick={() =>
                     openAttackForSlot('full', currentFull.title, currentFull.detail)}
                 >
@@ -461,13 +462,13 @@
         {/if}
       {/if}
 
-      <hr class="hud-divider" />
+      <hr class="adlg-divider" />
 
-      <div class="hud-footer">
-        <button type="button" class="btn-cancel" onclick={onCancel}>Cancelar</button>
+      <div class="adlg-footer">
+        <button type="button" class="adlg-btn-cancel" onclick={onCancel}>Cancelar</button>
         <button
           type="button"
-          class="btn-confirm"
+          class="adlg-btn-confirm is-full"
           disabled={isConfirmDisabled}
           onclick={handleConfirm}
         >
@@ -479,122 +480,6 @@
 </div>
 
 <style>
-  .dlg-backdrop {
-    position: fixed;
-    inset: 0;
-    background: rgba(0, 0, 0, 0.72);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 10px;
-    z-index: 100;
-  }
-
-  .dlg-card {
-    width: 100%;
-    max-width: 600px;
-    max-height: 92vh;
-    display: flex;
-    flex-direction: column;
-    background: var(--surface);
-    border: 1px solid var(--panel-border);
-    border-radius: 0;
-    color: var(--stark);
-  }
-
-  .toolbar-hdr {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    height: 36px;
-    padding: 0 10px;
-    background: var(--primary);
-    color: var(--stark);
-    flex-shrink: 0;
-  }
-
-  .toolbar-title {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 12px;
-    font-weight: 800;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-  }
-
-  .tb-icon {
-    width: 16px;
-    height: 16px;
-    fill: currentColor;
-  }
-
-  .tb-close {
-    width: 24px;
-    height: 24px;
-    border: 1px solid rgba(255, 255, 255, 0.35);
-    background: transparent;
-    color: var(--stark);
-    font-size: 15px;
-    font-weight: 700;
-    line-height: 1;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-  }
-
-  .tb-close:hover {
-    background: rgba(0, 0, 0, 0.25);
-  }
-
-  .hud-container {
-    padding: 10px 12px;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    overflow-y: auto;
-  }
-
-  .intro-card {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    padding: 8px 10px;
-    background: var(--panel);
-    border: 1px solid var(--panel-border);
-  }
-
-  .intro-left {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    min-width: 0;
-  }
-
-  .intro-title {
-    font-size: 13px;
-    font-weight: 800;
-    color: var(--stark);
-  }
-
-  .intro-desc {
-    font-size: 11px;
-    color: var(--subtle);
-    line-height: 1.35;
-  }
-
-  .act-chip {
-    flex-shrink: 0;
-    padding: 3px 8px;
-    background: var(--primary);
-    color: var(--stark);
-    font-size: 10px;
-    font-weight: 800;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-  }
-
   .mode-bar {
     display: flex;
     align-items: center;
@@ -796,33 +681,6 @@
     font-weight: 700;
   }
 
-  .rolled-badge {
-    align-self: flex-start;
-    padding: 1px 5px;
-    background: var(--bg);
-    border: 1px solid var(--success);
-    color: var(--success);
-    font-size: 9px;
-    font-weight: 800;
-  }
-
-  .btn-tech-attack {
-    width: 100%;
-    height: 28px;
-    border: 1px solid var(--secondary);
-    background: var(--secondary);
-    color: var(--stark);
-    font-size: 11px;
-    font-weight: 800;
-    letter-spacing: 0.05em;
-    text-transform: uppercase;
-  }
-
-  .btn-tech-attack:hover {
-    background: var(--info);
-    border-color: var(--info);
-  }
-
   .info-subbox {
     padding: 6px 8px;
     background: var(--surface);
@@ -846,55 +704,5 @@
 
   .empty-full strong {
     color: var(--stark);
-  }
-
-  .hud-divider {
-    border: none;
-    border-top: 1px solid var(--panel-border);
-    margin: 2px 0;
-  }
-
-  .hud-footer {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-  }
-
-  .btn-cancel,
-  .btn-confirm {
-    height: 32px;
-    padding: 0 14px;
-    border: 1px solid var(--panel-border);
-    border-radius: 0;
-    font-size: 11px;
-    font-weight: 800;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-  }
-
-  .btn-cancel {
-    background: var(--bg);
-    color: var(--subtle);
-  }
-
-  .btn-cancel:hover {
-    background: var(--surface-hover);
-    color: var(--stark);
-  }
-
-  .btn-confirm {
-    background: var(--primary);
-    border-color: var(--accent);
-    color: var(--stark);
-  }
-
-  .btn-confirm:hover:not(:disabled) {
-    background: var(--active);
-  }
-
-  .btn-confirm:disabled {
-    opacity: 0.4;
-    cursor: not-allowed;
   }
 </style>

@@ -1,10 +1,17 @@
 <script lang="ts">
+  import '../../styles/actionDialogs.css'
   import {
+    calcLimitedMaxUses,
     canFireWeaponWithTags,
     inspectWeaponTags,
     type ActiveWeaponView,
     type ExtendedTurnEconomy,
   } from '@lancer-lite/engine'
+  import {
+    formatDamageListPt,
+    formatRangeListPt,
+    localizeWeaponProfile,
+  } from '../../lib/lancerTerms.ts'
 
   export interface MountWeaponItem {
     weapon: ActiveWeaponView
@@ -23,10 +30,14 @@
     mounts: MountGroupInput[]
     presetFlatIndex?: number | null
     weaponStates: Record<string, { loaded?: boolean; destroyed?: boolean }>
+    limitedUses?: Record<string, number>
+    pilotEng?: number
+    inDangerZone?: boolean
     economy: Required<ExtendedTurnEconomy>
     rolledWeaponKeys?: string[]
+    critWeaponKeys?: string[]
     onOpenWeaponAttack: (weapon: ActiveWeaponView, flatIndex: number) => void
-    onOpenWeaponDamage: (weapon: ActiveWeaponView, flatIndex: number) => void
+    onOpenWeaponDamage: (weapon: ActiveWeaponView, flatIndex: number, isCrit?: boolean) => void
     onConfirm: (payload: {
       mode: 'skirmish' | 'barrage'
       selectedWeapons: MountWeaponItem[]
@@ -39,8 +50,12 @@
     mounts,
     presetFlatIndex = null,
     weaponStates,
+    limitedUses = {},
+    pilotEng = 0,
+    inDangerZone = false,
     economy,
     rolledWeaponKeys = [],
+    critWeaponKeys = [],
     onOpenWeaponAttack,
     onOpenWeaponDamage,
     onConfirm,
@@ -61,6 +76,14 @@
     return weaponStates[k]?.destroyed ?? w.destroyed
   }
 
+  function getRemainingUses(w: ActiveWeaponView, flatIndex: number): number | undefined {
+    const tagSummary = inspectWeaponTags(w.tags, w.size)
+    if (tagSummary.limited <= 0) return undefined
+    const k = wKey(w, flatIndex)
+    const max = calcLimitedMaxUses(tagSummary.limited, pilotEng)
+    return limitedUses[k] ?? w.uses ?? max
+  }
+
   function weaponCheck(w: ActiveWeaponView, flatIndex: number) {
     const tagSummary = inspectWeaponTags(w.tags, w.size)
     return canFireWeaponWithTags(tagSummary, {
@@ -68,6 +91,8 @@
       destroyed: isDestroyed(w, flatIndex),
       mode,
       economy,
+      usesRemaining: getRemainingUses(w, flatIndex),
+      inDangerZone,
     })
   }
 
@@ -211,11 +236,11 @@
   })
 
   function formatRange(range: ActiveWeaponView['range']): string {
-    return range.length > 0 ? range.map((r) => `${r.type} ${r.val}`).join(', ') : 'Alcance 10'
+    return formatRangeListPt(range, 'Alcance 10')
   }
 
   function formatDamage(damage: ActiveWeaponView['damage']): string {
-    return damage.length > 0 ? damage.map((d) => `${d.val} ${d.type}`).join(' + ') : 'Dano'
+    return formatDamageListPt(damage, 'Dano')
   }
 
   function handleConfirm() {
@@ -225,15 +250,15 @@
 </script>
 
 <div
-  class="dlg-backdrop"
+  class="adlg-backdrop"
   role="dialog"
   aria-modal="true"
   aria-label={mode === 'barrage' ? 'Barragem' : 'Alvejar'}
 >
-  <div class="dlg-card" class:is-barrage={mode === 'barrage'}>
-    <header class="toolbar-hdr" class:is-barrage={mode === 'barrage'}>
-      <div class="toolbar-title">
-        <svg viewBox="0 0 24 24" class="tb-hex">
+  <div class="adlg-card">
+    <header class="adlg-toolbar" class:is-full={mode === 'barrage'}>
+      <div class="adlg-title">
+        <svg viewBox="0 0 24 24" class="adlg-tb-icon">
           {#if mode === 'barrage'}
             <path d="M12 2L21 7V17L12 22L3 17V7L12 2M12 4.3L5 8.2V15.8L12 19.7L19 15.8V8.2L12 4.3M12 6.5L17 9.4V14.6L12 17.5L7 14.6V9.4L12 6.5Z" />
           {:else}
@@ -242,17 +267,17 @@
         </svg>
         <span>{mode === 'barrage' ? 'Barragem' : 'Alvejar'}</span>
       </div>
-      <button type="button" class="tb-close" aria-label="Fechar" onclick={onCancel}>×</button>
+      <button type="button" class="adlg-close" aria-label="Fechar" onclick={onCancel}>×</button>
     </header>
 
-    <div class="hud-container">
+    <div class="adlg-body">
       <!-- Intro Header Card -->
-      <div class="intro-card">
-        <div class="intro-left">
-          <div class="intro-title">
+      <div class="adlg-intro">
+        <div class="adlg-intro-left">
+          <div class="adlg-intro-title">
             {mode === 'barrage' ? 'Barragem - Encaixe de Armas' : 'Alvejar - Encaixe de Armas'}
           </div>
-          <div class="intro-desc">
+          <div class="adlg-intro-desc">
             {#if mode === 'barrage'}
               Ataque com dois encaixes de armas (ou uma única arma Superpesada). Além dos seus ataques primários, você também pode atacar com armas Auxiliares adicionais nos mesmos encaixes.
             {:else}
@@ -260,7 +285,7 @@
             {/if}
           </div>
         </div>
-        <span class="act-chip" class:is-full={mode === 'barrage'}>
+        <span class="adlg-chip" class:is-full={mode === 'barrage'}>
           {mode === 'barrage' ? 'Completa' : 'Rápida'}
         </span>
       </div>
@@ -293,7 +318,7 @@
             <div class="superheavy-alert">
               <div class="sh-title">Arma Superpesada selecionada</div>
               <div class="sh-desc">
-                Armas Superpesadas consomem toda a ação de Barragem para atacar e não requerem um 2º encaixe de armas.
+                Armas Superpesadas consomem toda a ação de Barragem para atacar.
               </div>
             </div>
           {:else}
@@ -341,6 +366,7 @@
             {@const destroyed = isDestroyed(w, flatIndex)}
             {@const loaded = isLoaded(w, flatIndex)}
             {@const rolled = rolledWeaponKeys.includes(wKey(w, flatIndex))}
+            {@const isCrit = critWeaponKeys.includes(wKey(w, flatIndex))}
             <div class="weapon-card" class:is-disabled={!check.allowed}>
               <div class="wc-top">
                 <div class="wc-info">
@@ -350,14 +376,16 @@
                     </span>
                   {/if}
                   <span class="wc-name" class:struck={destroyed}>{w.name}</span>
-                  <span class="wc-type">{w.size} {w.weaponType}</span>
+                  <span class="wc-type">{localizeWeaponProfile(w.size, w.weaponType)}</span>
                   <span class="wc-sep">//</span>
                   <span class="wc-range">{formatRange(w.range)}</span>
                   <span class="wc-sep">//</span>
                   <span class="wc-dmg">{formatDamage(w.damage)}</span>
                 </div>
                 <div class="wc-tags">
-                  {#if rolled}
+                  {#if isCrit}
+                    <span class="wc-tag is-warn">CRÍTICO</span>
+                  {:else if rolled}
                     <span class="wc-tag is-rolled">ATAQUE ROLADO</span>
                   {/if}
                   {#if destroyed}
@@ -388,11 +416,12 @@
                 <button
                   type="button"
                   class="wa-btn wa-damage"
+                  class:is-crit={isCrit}
                   disabled={destroyed}
-                  title={destroyed ? 'Arma destruída' : `Configurar e rolar dano de ${w.name}`}
-                  onclick={() => onOpenWeaponDamage(w, flatIndex)}
+                  title={destroyed ? 'Arma destruída' : isCrit ? `Configurar e rolar dano crítico (2× dados) de ${w.name}` : `Configurar e rolar dano de ${w.name}`}
+                  onclick={() => onOpenWeaponDamage(w, flatIndex, isCrit)}
                 >
-                  Dano
+                  {isCrit ? 'Dano (Crít.)' : 'Dano'}
                 </button>
               </div>
             </div>
@@ -410,6 +439,7 @@
               {@const destroyed = isDestroyed(w, flatIndex)}
               {@const loaded = isLoaded(w, flatIndex)}
               {@const rolled = rolledWeaponKeys.includes(wKey(w, flatIndex))}
+              {@const isCrit = critWeaponKeys.includes(wKey(w, flatIndex))}
               <div class="weapon-card" class:is-disabled={!check.allowed}>
                 <div class="wc-top">
                   <div class="wc-info">
@@ -419,14 +449,16 @@
                       </span>
                     {/if}
                     <span class="wc-name" class:struck={destroyed}>{w.name}</span>
-                    <span class="wc-type">{w.size} {w.weaponType}</span>
+                    <span class="wc-type">{localizeWeaponProfile(w.size, w.weaponType)}</span>
                     <span class="wc-sep">//</span>
                     <span class="wc-range">{formatRange(w.range)}</span>
                     <span class="wc-sep">//</span>
                     <span class="wc-dmg">{formatDamage(w.damage)}</span>
                   </div>
                   <div class="wc-tags">
-                    {#if rolled}
+                    {#if isCrit}
+                      <span class="wc-tag is-warn">CRÍTICO</span>
+                    {:else if rolled}
                       <span class="wc-tag is-rolled">ATAQUE ROLADO</span>
                     {/if}
                     {#if destroyed}
@@ -457,11 +489,12 @@
                   <button
                     type="button"
                     class="wa-btn wa-damage"
+                    class:is-crit={isCrit}
                     disabled={destroyed}
-                    title={destroyed ? 'Arma destruída' : `Configurar e rolar dano de ${w.name}`}
-                    onclick={() => onOpenWeaponDamage(w, flatIndex)}
+                    title={destroyed ? 'Arma destruída' : isCrit ? `Configurar e rolar dano crítico (2× dados) de ${w.name}` : `Configurar e rolar dano de ${w.name}`}
+                    onclick={() => onOpenWeaponDamage(w, flatIndex, isCrit)}
                   >
-                    Dano
+                    {isCrit ? 'Dano (Crít.)' : 'Dano'}
                   </button>
                 </div>
               </div>
@@ -470,14 +503,14 @@
         </div>
       {/if}
 
-      <hr class="hud-divider" />
+      <hr class="adlg-divider" />
 
-      <div class="hud-footer">
-        <button type="button" class="btn-cancel" onclick={onCancel}>Cancelar</button>
+      <div class="adlg-footer">
+        <button type="button" class="adlg-btn-cancel" onclick={onCancel}>Cancelar</button>
         <button
           type="button"
-          class="btn-confirm"
-          class:is-barrage={mode === 'barrage'}
+          class="adlg-btn-confirm"
+          class:is-full={mode === 'barrage'}
           disabled={isFinishDisabled}
           onclick={handleConfirm}
         >
@@ -489,130 +522,6 @@
 </div>
 
 <style>
-  .dlg-backdrop {
-    position: fixed;
-    inset: 0;
-    background: rgba(0, 0, 0, 0.72);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 10px;
-    z-index: 100;
-  }
-
-  .dlg-card {
-    width: 100%;
-    max-width: 560px;
-    max-height: 92vh;
-    display: flex;
-    flex-direction: column;
-    background: var(--surface);
-    border: 1px solid var(--panel-border);
-    border-radius: 0;
-    color: var(--stark);
-  }
-
-  .toolbar-hdr {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    height: 36px;
-    padding: 0 10px;
-    background: var(--secondary);
-    color: var(--stark);
-    flex-shrink: 0;
-  }
-
-  .toolbar-hdr.is-barrage {
-    background: var(--primary);
-  }
-
-  .toolbar-title {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 12px;
-    font-weight: 800;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-  }
-
-  .tb-hex {
-    width: 16px;
-    height: 16px;
-    fill: currentColor;
-  }
-
-  .tb-close {
-    width: 24px;
-    height: 24px;
-    border: 1px solid rgba(255, 255, 255, 0.35);
-    background: transparent;
-    color: var(--stark);
-    font-size: 15px;
-    font-weight: 700;
-    line-height: 1;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-  }
-
-  .tb-close:hover {
-    background: rgba(0, 0, 0, 0.25);
-  }
-
-  .hud-container {
-    padding: 10px 12px;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    overflow-y: auto;
-  }
-
-  .intro-card {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    padding: 8px 10px;
-    background: var(--panel);
-    border: 1px solid var(--panel-border);
-  }
-
-  .intro-left {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    min-width: 0;
-  }
-
-  .intro-title {
-    font-size: 13px;
-    font-weight: 800;
-    color: var(--stark);
-  }
-
-  .intro-desc {
-    font-size: 11px;
-    color: var(--subtle);
-    line-height: 1.35;
-  }
-
-  .act-chip {
-    flex-shrink: 0;
-    padding: 3px 8px;
-    background: var(--secondary);
-    color: var(--stark);
-    font-size: 10px;
-    font-weight: 800;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-  }
-
-  .act-chip.is-full {
-    background: var(--primary);
-  }
-
   .selectors-grid {
     display: grid;
     grid-template-columns: 1fr;
@@ -631,8 +540,7 @@
 
   .mount-selector-card {
     padding: 8px 10px;
-    background: var(--panel);
-    border: 1px solid var(--panel-border);
+    background: var(--surface);
     display: flex;
     flex-direction: column;
     gap: 6px;
@@ -651,7 +559,7 @@
     font-weight: 800;
     letter-spacing: 0.07em;
     text-transform: uppercase;
-    color: var(--accent);
+    color: var(--text);
   }
 
   .ms-count {
@@ -682,27 +590,26 @@
 
   .superheavy-alert {
     padding: 8px 10px;
-    background: var(--panel);
-    border: 1px solid var(--warning);
-    border-left: 3px solid var(--warning);
+    background: var(--surface);
+    border: 1px solid var(--panel-border);
   }
 
   .sh-title {
     font-size: 12px;
     font-weight: 800;
-    color: var(--warning);
+    color: var(--text);
     margin-bottom: 2px;
   }
 
   .sh-desc {
     font-size: 11px;
-    color: var(--text);
+    color: var(--subtle);
   }
 
   .no-mounts-warn {
     padding: 16px;
     text-align: center;
-    background: var(--panel);
+    background: var(--surface);
     border: 1px solid var(--panel-border);
     color: var(--subtle);
     font-size: 12px;
@@ -719,10 +626,9 @@
     align-items: center;
     flex-wrap: wrap;
     gap: 6px;
-    padding: 4px 8px;
-    background: var(--bg);
+    padding: 5px 8px;
+    background: var(--surface);
     border: 1px solid var(--panel-border);
-    border-left: 3px solid var(--primary);
   }
 
   .mount-section-header.msh-second {
@@ -731,8 +637,9 @@
 
   .msh-badge {
     padding: 1px 5px;
-    background: var(--accent);
-    color: var(--bg);
+    background: var(--surface);
+    border: 1px solid var(--panel-border);
+    color: var(--text);
     font-size: 9px;
     font-weight: 800;
     letter-spacing: 0.06em;
@@ -751,8 +658,7 @@
 
   .weapon-card {
     padding: 9px 10px;
-    background: var(--panel);
-    border: 1px solid var(--panel-border);
+    background: var(--surface);
     display: flex;
     flex-direction: column;
     gap: 7px;
@@ -803,8 +709,8 @@
 
   .wc-type {
     padding: 1px 5px;
-    border: 1px solid var(--secondary);
-    color: var(--secondary);
+    border: 1px solid var(--panel-border);
+    color: var(--subtle);
     font-size: 10px;
     font-weight: 700;
   }
@@ -821,7 +727,7 @@
   .wc-dmg {
     font-size: 11px;
     font-weight: 700;
-    color: var(--accent);
+    color: var(--text);
   }
 
   .wc-tags {
@@ -897,62 +803,12 @@
     background: var(--active);
   }
 
+  .wa-damage.is-crit {
+    border-color: var(--warning);
+    color: var(--warning);
+  }
+
   .wa-btn:disabled {
-    opacity: 0.4;
-    cursor: not-allowed;
-  }
-
-  .hud-divider {
-    border: none;
-    border-top: 1px solid var(--panel-border);
-    margin: 2px 0;
-  }
-
-  .hud-footer {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-  }
-
-  .btn-cancel,
-  .btn-confirm {
-    height: 32px;
-    padding: 0 14px;
-    border: 1px solid var(--panel-border);
-    border-radius: 0;
-    font-size: 11px;
-    font-weight: 800;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-  }
-
-  .btn-cancel {
-    background: var(--bg);
-    color: var(--subtle);
-  }
-
-  .btn-cancel:hover {
-    background: var(--surface-hover);
-    color: var(--stark);
-  }
-
-  .btn-confirm {
-    background: var(--secondary);
-    border-color: var(--secondary);
-    color: var(--stark);
-  }
-
-  .btn-confirm.is-barrage {
-    background: var(--primary);
-    border-color: var(--accent);
-  }
-
-  .btn-confirm:hover:not(:disabled) {
-    opacity: 0.92;
-  }
-
-  .btn-confirm:disabled {
     opacity: 0.4;
     cursor: not-allowed;
   }

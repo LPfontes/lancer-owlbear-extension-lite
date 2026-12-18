@@ -11,10 +11,81 @@ import d12Url from '../../assets/dice3d/d12.glb?url'
 import d20Url from '../../assets/dice3d/d20.glb?url'
 import d100Url from '../../assets/dice3d/d100.glb?url'
 import albedoUrl from '../../assets/dice3d/albedo.jpg?url'
+import ormUrl from '../../assets/dice3d/orm.jpg?url'
 import normalUrl from '../../assets/dice3d/normal.jpg?url'
+import galaxyAlbedoUrl from '../../assets/dice3d/galaxy/albedo.jpg?url'
+import galaxyOrmUrl from '../../assets/dice3d/galaxy/orm.jpg?url'
+import galaxyNormalUrl from '../../assets/dice3d/galaxy/normal.jpg?url'
+import previewD4Url from '../../assets/dice3d/previews/d4.png?url'
+import previewD6Url from '../../assets/dice3d/previews/d6.png?url'
+import previewD8Url from '../../assets/dice3d/previews/d8.png?url'
+import previewD10Url from '../../assets/dice3d/previews/d10.png?url'
+import previewD12Url from '../../assets/dice3d/previews/d12.png?url'
+import previewD20Url from '../../assets/dice3d/previews/d20.png?url'
+import previewD100Url from '../../assets/dice3d/previews/d100.png?url'
 
 export type SupportedDieSides = 4 | 6 | 8 | 10 | 12 | 20 | 100
 export type DieVisualRole = 'd20' | 'acc' | 'diff' | 'dmg' | 'heat' | 'check'
+export type DiceThemeId = 'gms' | 'ha' | 'horus' | 'ipsn' | 'ssc'
+
+export const DICE_THEME_ORDER: DiceThemeId[] = ['gms', 'ha', 'horus', 'ipsn', 'ssc']
+
+export const DIE_PREVIEW_URLS: Record<SupportedDieSides, string> = {
+  4: previewD4Url,
+  6: previewD6Url,
+  8: previewD8Url,
+  10: previewD10Url,
+  12: previewD12Url,
+  20: previewD20Url,
+  100: previewD100Url,
+}
+
+export const DICE_THEMES: Record<
+  DiceThemeId,
+  {
+    label: string
+    shortLabel: string
+    useGalaxyBase: boolean
+    d20: DieRolePalette
+    dmg: DieRolePalette
+  }
+> = {
+  gms: {
+    label: 'GMS (General Massive Systems)',
+    shortLabel: 'GMS',
+    useGalaxyBase: false,
+    d20: { body: '#b10012', numbers: '#ffffff' },
+    dmg: { body: '#dd5562', numbers: '#000000' },
+  },
+  ha: {
+    label: 'HA (Harrison Armory)',
+    shortLabel: 'HA',
+    useGalaxyBase: false,
+    d20: { body: '#771675', numbers: '#ffffff' },
+    dmg: { body: '#cf4bdb', numbers: '#fcabffff' },
+  },
+  horus: {
+    label: 'HORUS',
+    shortLabel: 'HORUS',
+    useGalaxyBase: false,
+    d20: { body: '#126127', numbers: '#00d900' },
+    dmg: { body: '#00d900', numbers: '#000000' },
+  },
+  ipsn: {
+    label: 'IPS-N (Interplanetary Shipping-Northstar)',
+    shortLabel: 'IPS-N',
+    useGalaxyBase: false,
+    d20: { body: '#1952A2', numbers: '#ffffff' },
+    dmg: { body: '#1952A2', numbers: '#ffffffff' },
+  },
+  ssc: {
+    label: 'SSC (Smith-Shimano Corpro)',
+    shortLabel: 'SSC',
+    useGalaxyBase: false,
+    d20: { body: '#e29f0eff', numbers: '#000000' },
+    dmg: { body: '#d1920a', numbers: '#ffffff' },
+  },
+}
 
 export interface DieRolePalette {
   body: string
@@ -23,12 +94,12 @@ export interface DieRolePalette {
 
 /** Closed gms_dark palette pairs per LANCER roll role */
 export const DIE_ROLE_PALETTES: Record<DieVisualRole, DieRolePalette> = {
-  d20: { body: '#212d40', numbers: '#ffffff' },
-  acc: { body: '#1f2837', numbers: '#78c091' },
-  diff: { body: '#1f2837', numbers: '#e84855' },
-  dmg: { body: '#b10012', numbers: '#ffffff' },
-  heat: { body: '#212d40', numbers: '#f3de2c' },
-  check: { body: '#161c27', numbers: '#c9cba3' },
+  d20: { body: '#ffffff', numbers: '#ffffff' },
+  acc: { body: '#33df6fff', numbers: '#000000' },
+  diff: { body: '#e84855', numbers: '#000000' },
+  dmg: { body: '#aa1625ff', numbers: '#000000' },
+  heat: { body: '#f3752cff', numbers: '#000000' },
+  check: { body: '#c9cba3', numbers: '#000000' },
 }
 
 export interface DieMeshSpec {
@@ -39,8 +110,16 @@ export interface DieMeshSpec {
 }
 
 export const DICE_ATLAS_URLS = {
-  albedo: albedoUrl,
-  normal: normalUrl,
+  iron: {
+    albedo: albedoUrl,
+    orm: ormUrl,
+    normal: normalUrl,
+  },
+  galaxy: {
+    albedo: galaxyAlbedoUrl,
+    orm: galaxyOrmUrl,
+    normal: galaxyNormalUrl,
+  },
 }
 
 export const DIE_MESH_SPECS: Record<SupportedDieSides, DieMeshSpec> = {

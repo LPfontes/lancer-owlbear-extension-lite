@@ -13,6 +13,7 @@
     applyPrepareInEconomy,
     applyShutDownConditions,
     applyStabilizeEffects,
+    calcLimitedMaxUses,
     canFireWeaponWithTags,
     canTakeEconomyAction,
     clearBraceInEconomy,
@@ -23,7 +24,10 @@
     dropHiddenCondition,
     evaluateStatusEffects,
     hydratePilotSheet,
+    inspectEquipmentTags,
     inspectWeaponTags,
+    isDestroyableEquipment,
+    isInDangerZone,
     isProtocolWindowOpen,
     normalizeTurnEconomy,
     OVERCHARGE_COSTS,
@@ -64,6 +68,12 @@
   } from '../../lib/storage/localDb.ts'
   import { publishCombatChatRoll } from '../../lib/obr/runtime.ts'
   import {
+    formatDamageListPt,
+    formatRangeListPt,
+    localizeSystemType,
+    localizeWeaponProfile,
+  } from '../../lib/lancerTerms.ts'
+  import {
     buildD20VisualDice,
     buildDamageVisualDice,
     type VisualDieSpec,
@@ -74,6 +84,7 @@
   import StabilizePicker from '../hud/StabilizePicker.svelte'
   import WeaponActionConfirmDialog from './WeaponActionConfirmDialog.svelte'
   import WeaponAttackDialog from './WeaponAttackDialog.svelte'
+  import D20RollDialog, { type GenericD20RollConfig } from './D20RollDialog.svelte'
   import WeaponDamageDialog from './WeaponDamageDialog.svelte'
   import InvadeConfirmDialog from './InvadeConfirmDialog.svelte'
   import FullTechConfirmDialog from './FullTechConfirmDialog.svelte'
@@ -92,7 +103,81 @@
   let loadError = $state('')
   let storedRecord = $state.raw<StoredPilotRecord | null>(null)
   let pilot = $state<ActivePilotSheet | null>(null)
-  let activeTab = $state<'actions' | 'weapons' | 'systems' | 'talents' | 'conditions' | 'checks'>('actions')
+  type PilotSectionKey = 'actions' | 'weapons' | 'systems' | 'traits' | 'talents' | 'conditions' | 'checks'
+  let openSections = $state<Record<PilotSectionKey, boolean>>({
+    actions: true,
+    weapons: false,
+    systems: false,
+    traits: false,
+    talents: false,
+    conditions: false,
+    checks: false,
+  })
+
+  function stripHtmlText(v: unknown): string {
+    return typeof v === 'string'
+      ? v.replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, '').trim()
+      : ''
+  }
+
+  function getEmbeddedFrameData(p: ActivePilotSheet): Record<string, unknown> | undefined {
+    const rawMechs = Array.isArray(p.rawSource?.mechs)
+      ? (p.rawSource.mechs as Record<string, unknown>[])
+      : []
+    const matched = rawMechs.find((m) => String(m?.id ?? '') === p.mechId) ?? rawMechs[0]
+    return matched?.frameData as Record<string, unknown> | undefined
+  }
+
+  let coreSystemInfo = $derived.by(() => {
+    const p = pilot
+    if (!p) return null
+    if (p.coreSystem) return p.coreSystem
+    const fData = getEmbeddedFrameData(p)
+    const cs = fData?.core_system as Record<string, unknown> | undefined
+    if (!cs || typeof cs !== 'object') return null
+    const name = stripHtmlText(cs.name)
+    const activeName = stripHtmlText(cs.active_name) || name
+    const activeEffect = stripHtmlText(cs.active_effect)
+    const description = stripHtmlText(cs.description)
+    const passiveName = stripHtmlText(cs.passive_name)
+    const passiveEffect = stripHtmlText(cs.passive_effect)
+    const activation = stripHtmlText(cs.activation) || 'Protocol'
+    if (!name && !activeEffect && !passiveEffect && !description) return null
+    return {
+      name: name || activeName || 'Sistema CORE',
+      description,
+      activeName,
+      activeEffect,
+      activation,
+      ...(passiveName ? { passiveName } : {}),
+      ...(passiveEffect ? { passiveEffect } : {}),
+    }
+  })
+
+  let frameTraitsList = $derived.by(() => {
+    const p = pilot
+    if (!p) return []
+    if (p.frameTraits && p.frameTraits.length > 0) return p.frameTraits
+    const fData = getEmbeddedFrameData(p)
+    const rawTraits = Array.isArray(fData?.traits) ? (fData.traits as Record<string, unknown>[]) : []
+    return rawTraits
+      .map((tr) => {
+        const name = stripHtmlText(tr?.name)
+        if (!name) return null
+        const description = stripHtmlText(tr?.description)
+        const useVal = stripHtmlText(tr?.use)
+        return {
+          name,
+          description,
+          ...(useVal ? { use: useVal } : {}),
+        }
+      })
+      .filter((tr): tr is NonNullable<typeof tr> => tr !== null)
+  })
+
+  function toggleSection(key: PilotSectionKey) {
+    openSections = { ...openSections, [key]: !openSections[key] }
+  }
   let accDiff = $state(0)
   let statusNotice = $state('')
   let stabilizePickerOpen = $state(false)
@@ -102,6 +187,15 @@
     presetFlatIndex: number | null
   } | null>(null)
   let rolledWeaponsInModal = $state<string[]>([])
+  let critWeaponsInModal = $state<string[]>([])
+  let expandedDescriptions = $state<Record<string, boolean>>({})
+
+  function toggleDesc(key: string) {
+    expandedDescriptions = {
+      ...expandedDescriptions,
+      [key]: !expandedDescriptions[key],
+    }
+  }
   let invadeConfirmOpen = $state(false)
   let fullTechConfirmOpen = $state(false)
   let rolledTechKeys = $state<string[]>([])
@@ -109,6 +203,10 @@
     weapon: ActiveWeaponView
     flatIndex: number
     trackTechKey?: string
+  } | null>(null)
+  let genericRollState = $state<{
+    config: GenericD20RollConfig
+    actionSpent: boolean
   } | null>(null)
   let damageDialogState = $state<{
     weapon: ActiveWeaponView
@@ -138,6 +236,7 @@
     corePowerReady: true,
     cover: 'none',
     weaponStates: {},
+    limitedUses: {},
     destroyedSystems: [],
     conditions: [],
     economy: normalizeTurnEconomy(createFreshTurnEconomy()),
@@ -207,12 +306,93 @@
   let saveTimer: ReturnType<typeof setTimeout> | null = null
   let lastSavedHash = ''
 
+  const RANGE_ICONS: Record<string, { label: string; path: string }> = {
+    range: {
+      label: 'Alcance',
+      path: 'M5.87,783.73l3.42,3.42l1.21-1.21l-3.42-3.42L5.87,783.73z M7.58,784.23L-7.79,799.6l1.21,1.21l15.38-15.38L7.58,784.23z M2.43,793.25l-2.66-2.67l-1.21,1.21l2.66,2.67L2.43,793.25z M-9.5,799.06l3.42,3.42l1.21-1.21l-3.42-3.42L-9.5,799.06z',
+    },
+    threat: {
+      label: 'Ameaça',
+      path: 'M0.51,798.62l2.32-2.32l3.42,3.42l-1.33,1.33l1.46,1.46l4.12-4.12l-1.46-1.46l-1.33,1.33l-3.42-3.42l2.34-2.34l-2.34-2.34 l3.41-3.42l1.33,1.33l1.46-1.46l-4.12-4.12l-1.46,1.46l1.33,1.34l-3.41,3.41l-2.33-2.33l-2.33,2.33l-3.42-3.42l1.33-1.33l-1.46-1.46 l-4.12,4.12l1.46,1.46l1.33-1.33l3.42,3.42l-2.33,2.33l2.33,2.33l-3.42,3.42l-1.33-1.33l-1.46,1.46l4.12,4.12l1.46-1.46l-1.33-1.34 l3.42-3.42L0.51,798.62z M0.51,788.32l4.18,4.18l-4.18,4.18l-4.18-4.18L0.51,788.32z',
+    },
+    line: {
+      label: 'Linha',
+      path: 'M8.21,783.44l-16.37,16.37l-1.34-1.34l15.04-15.03H8.21z M9.55,787.47L-5.48,802.5l-1.33-1.34l16.37-16.37V787.47z M10.5,782.5v7.57H8.61v-5.67H2.93v-1.89H10.5z',
+    },
+    cone: {
+      label: 'Cone',
+      path: 'M-4.14,782.5l-5.36,20l20-5.36l-0.24-0.87c-1.8-6.49-7.03-11.72-13.52-13.52L-4.14,782.5z M-2.86,784.75 c5.64,1.76,9.34,5.46,11.11,11.1l-15.17,4.07L-2.86,784.75z',
+    },
+    blast: {
+      label: 'Explosão',
+      path: 'M10.5,792.5c0-2.7-1.17-5.31-2.93-7.07S3.2,782.5,0.5,782.5c-2.7,0-5.31,1.17-7.07,2.93s-2.93,4.37-2.93,7.07 c0,2.7,1.17,5.31,2.93,7.07c1.76,1.76,4.37,2.93,7.07,2.93c2.7,0,5.31-1.17,7.07-2.93C9.33,797.81,10.5,795.2,10.5,792.5L10.5,792.5 z M6.28,798.29c-1.53,1.53-3.46,2.39-5.78,2.39c-2.33,0-4.25-0.87-5.79-2.39c-1.53-1.53-2.39-3.46-2.39-5.79 c0-2.33,0.87-4.25,2.39-5.79c1.53-1.53,3.46-2.39,5.79-2.39c2.33,0,4.25,0.87,5.78,2.39c1.53,1.53,2.39,3.46,2.39,5.79 C8.68,794.83,7.81,796.75,6.28,798.29L6.28,798.29z M-0.43,794.02v3.64h1.82v-3.64H-0.43z M-0.43,787.35v3.64h1.82v-3.64H-0.43z M-4.66,793.4h3.64v-1.82h-3.64V793.4z M2.01,793.4h3.64v-1.82H2.01V793.4z',
+    },
+    burst: {
+      label: 'Rajada',
+      path: 'M10.5,792.5c0-2.7-1.17-5.31-2.93-7.07S3.2,782.5,0.5,782.5c-2.7,0-5.31,1.17-7.07,2.93s-2.93,4.37-2.93,7.07 c0,2.7,1.17,5.31,2.93,7.07c1.76,1.76,4.37,2.93,7.07,2.93c2.7,0,5.31-1.17,7.07-2.93C9.33,797.81,10.5,795.2,10.5,792.5L10.5,792.5 z M6.28,798.29c-1.53,1.53-3.46,2.39-5.78,2.39c-2.33,0-4.25-0.87-5.79-2.39c-1.53-1.53-2.39-3.46-2.39-5.79 c0-2.33,0.87-4.25,2.39-5.79c1.53-1.53,3.46-2.39,5.79-2.39c2.33,0,4.25,0.87,5.78,2.39c1.53,1.53,2.39,3.46,2.39,5.79 C8.68,794.83,7.81,796.75,6.28,798.29L6.28,798.29z M-4.04,792.5l4.54,4.54l4.54-4.54l-4.54-4.54L-4.04,792.5z',
+    },
+  }
+
+  const DAMAGE_ICONS: Record<string, { label: string; cls: string; path: string; flipX?: boolean }> = {
+    kinetic: {
+      label: 'Cinético',
+      cls: 'dmg-kinetic',
+      path: 'M0.5,785.5c-1.86,0-3.74,0.84-4.95,2.05c-1.21,1.21-2.05,3.09-2.05,4.95s0.84,3.74,2.05,4.95c1.21,1.21,3.09,2.05,4.95,2.05 s3.74-0.84,4.95-2.05c1.21-1.21,2.05-3.09,2.05-4.95s-0.84-3.74-2.05-4.95C4.24,786.34,2.36,785.5,0.5,785.5z M4.03,788.97 c0.96,0.96,1.46,2.08,1.46,3.53s-0.5,2.57-1.46,3.53c-0.96,0.96-2.08,1.46-3.53,1.46s-2.57-0.5-3.53-1.46s-1.46-2.08-1.46-3.53 s0.5-2.57,1.46-3.53s2.08-1.46,3.53-1.46S3.07,788.01,4.03,788.97z M-9.5,802.5c5-8,12-15,20-20C5.5,790.5-1.5,797.5-9.5,802.5 L-9.5,802.5z',
+    },
+    energy: {
+      label: 'Energético',
+      cls: 'dmg-energy',
+      flipX: true,
+      path: 'M-1.17,782.5l8.33,11.67H0.5l1.67,8.33l-8.33-11.67H0.5L-1.17,782.5z',
+    },
+    explosive: {
+      label: 'Explosivo',
+      cls: 'dmg-explosive',
+      path: 'M0.5,802.5l-1.46-6.56l-4,2.01l2.01-4l-6.55-1.45l6.55-1.46l-2.01-4l4,2.01l1.46-6.56l1.45,6.56l4-2.01l-2.01,4l6.56,1.46 l-6.56,1.45l2.01,4l-4-2.01L0.5,802.5z',
+    },
+    burn: {
+      label: 'Queimadura',
+      cls: 'dmg-burn',
+      path: 'M1.4,782.5c0,0-0.9,1.8-0.9,4.49c0,1.79,0.9,1.79,1.8,3.59c0.54,1.07,0.9,2.65,1.8,2.7c1.85,0.09,0.9-3.59,0.9-3.59 s2.69,2.7,2.69,8.09c0,1.95-1.59,3.35-3.32,4.24c0.34-0.49,0.58-1.01,0.63-1.55c0.23-2.33-5.39-5.39-5.39-5.39s-3.59,3.47-3.59,5.39 c0,0.77,0.43,1.47,1.06,2.04c-1.9-0.71-3.75-2.1-3.75-4.73c0-3.6,2.08-3.68,2.7-6.29c0.34-1.46,0-1.8,0.9-3.59 C-2.23,786.17,1.4,782.5,1.4,782.5L1.4,782.5z',
+    },
+    heat: {
+      label: 'Calor',
+      cls: 'dmg-heat',
+      path: 'M1.83,782.5c1.39,0,2.5,1.12,2.5,2.5v10.01c1.05,0.79,1.67,2.02,1.67,3.33c0,2.3-1.87,4.17-4.17,4.17 c-2.3,0-4.17-1.87-4.17-4.17c0-1.31,0.62-2.54,1.67-3.33V785C-0.67,783.62,0.45,782.5,1.83,782.5z M2.67,790H1v5.98 c-1,0.35-1.67,1.29-1.67,2.35c0,1.38,1.12,2.5,2.5,2.5c1.38,0,2.5-1.12,2.5-2.5c0-1.06-0.67-2-1.67-2.35V790z M-2.33,790.83h-3.33 v1.67h3.33V790.83z M-2.33,786.67h-3.33v1.67h3.33V786.67z',
+    },
+    variable: {
+      label: 'Variável',
+      cls: 'dmg-variable',
+      path: 'M7.51,788.4c1.65,0,2.99-1.32,2.99-2.95l0,0c0-1.63-1.34-2.95-2.99-2.95l0,0c-1.65,0-2.99,1.32-2.99,2.95l0,0 C4.52,787.08,5.86,788.4,7.51,788.4L7.51,788.4z M-6.51,802.5c1.65,0,2.99-1.32,2.99-2.95l0,0c0-1.63-1.34-2.95-2.99-2.95l0,0 c-1.65,0-2.99,1.32-2.99,2.95l0,0C-9.5,801.18-8.16,802.5-6.51,802.5L-6.51,802.5z M0.57,795.42c1.65,0,2.99-1.32,2.99-2.95l0,0 c0-1.63-1.34-2.95-2.99-2.95l0,0c-1.65,0-2.99,1.32-2.99,2.95l0,0C-2.42,794.1-1.08,795.42,0.57,795.42L0.57,795.42L0.57,795.42z',
+    },
+  }
+
+  function getRangeIcon(type: string) {
+    const k = type.toLowerCase()
+    if (k.includes('threat') || k.includes('amea')) return RANGE_ICONS.threat
+    if (k.includes('line') || k.includes('linh')) return RANGE_ICONS.line
+    if (k.includes('cone')) return RANGE_ICONS.cone
+    if (k.includes('blast') || k.includes('explos')) return RANGE_ICONS.blast
+    if (k.includes('burst') || k.includes('rajad')) return RANGE_ICONS.burst
+    return RANGE_ICONS.range
+  }
+
+  function getDamageIcon(type: string) {
+    const k = type.toLowerCase()
+    if (k.includes('energ')) return DAMAGE_ICONS.energy
+    if (k.includes('explos')) return DAMAGE_ICONS.explosive
+    if (k.includes('burn') || k.includes('queim')) return DAMAGE_ICONS.burn
+    if (k.includes('heat') || k.includes('calor')) return DAMAGE_ICONS.heat
+    if (k.includes('variab') || k.includes('variáv')) return DAMAGE_ICONS.variable
+    return DAMAGE_ICONS.kinetic
+  }
+
   function formatRange(range: Array<{ type: string; val: number }>): string {
-    return range.map((r) => `${r.type} ${r.val}`).join(', ')
+    return formatRangeListPt(range, '')
   }
 
   function formatDamage(damage: Array<{ type: string; val: string }>): string {
-    return damage.map((d) => `${d.val} ${d.type}`).join(' + ')
+    return formatDamageListPt(damage, '')
   }
 
   async function flushSave() {
@@ -296,6 +476,7 @@
             ...parsed,
             cover: parsed.cover ?? 'none',
             weaponStates: parsed.weaponStates ?? {},
+            limitedUses: parsed.limitedUses ?? {},
             destroyedSystems: parsed.destroyedSystems ?? [],
             economy: normalizeTurnEconomy(parsed.economy),
             brace: parsed.brace ?? createIdleBraceState(),
@@ -314,6 +495,7 @@
             corePowerReady: hydrated.corePowerReady,
             cover: 'none',
             weaponStates: {},
+            limitedUses: {},
             destroyedSystems: [],
             conditions: [...hydrated.statuses],
             economy: normalizeTurnEconomy(createFreshTurnEconomy(hydrated.economy.overchargeStep)),
@@ -482,6 +664,60 @@
   let hasUnloadedWeapons = $derived(
     pilot ? pilot.weapons.some((w, idx) => !isWeaponLoaded(w, idx)) : false
   )
+  let inDangerZone = $derived(
+    pilot ? isInDangerZone(combat.heat, pilot.vitals.heatcap) : false
+  )
+
+  function getLimitedState(
+    key: string,
+    tags: Array<{ id: string; name: string; val?: number | string }>,
+    fallbackMax?: number,
+    fallbackUses?: number
+  ): { max: number; remaining: number } | null {
+    const summary = inspectEquipmentTags(tags)
+    const eng = pilot?.hase.eng ?? 0
+    const max =
+      summary.limited > 0
+        ? calcLimitedMaxUses(summary.limited, eng)
+        : fallbackMax && fallbackMax > 0
+          ? fallbackMax
+          : 0
+    if (max <= 0) return null
+    const stored = combat.limitedUses?.[key]
+    const remaining =
+      typeof stored === 'number'
+        ? Math.max(0, Math.min(max, stored))
+        : typeof fallbackUses === 'number'
+          ? Math.max(0, Math.min(max, fallbackUses))
+          : max
+    return { max, remaining }
+  }
+
+  function adjustLimitedUses(key: string, label: string, max: number, delta: number) {
+    if (readOnly || max <= 0) return
+    const cur = combat.limitedUses?.[key] ?? max
+    const next = Math.max(0, Math.min(max, cur + delta))
+    combat.limitedUses = { ...(combat.limitedUses ?? {}), [key]: next }
+    scheduleSave()
+    statusNotice = `${label}: cargas ${next}/${max}.`
+  }
+
+  function setLimitedUses(key: string, label: string, max: number, n: number) {
+    if (readOnly || max <= 0) return
+    const cur = combat.limitedUses?.[key] ?? max
+    const next = cur === 1 && n === 1 ? 0 : Math.max(0, Math.min(max, n))
+    combat.limitedUses = { ...(combat.limitedUses ?? {}), [key]: next }
+    scheduleSave()
+    statusNotice = `${label}: cargas ${next}/${max}.`
+  }
+
+  function resetLimitedUses(key: string, label: string, max: number) {
+    if (readOnly || max <= 0) return
+    combat.limitedUses = { ...(combat.limitedUses ?? {}), [key]: max }
+    scheduleSave()
+    statusNotice = `${label}: cargas restauradas (${max}/${max}).`
+  }
+
   let boostUsedThisTurn = $derived(
     (combat.economy.usedActionsThisTurn ?? []).includes('act_boost')
   )
@@ -489,9 +725,15 @@
     if (!pilot) return []
     const options: DestroyableTargetOption[] = []
     for (const grp of weaponMounts) {
-      const liveWeapons = grp.weapons.filter(
-        ({ weapon, flatIndex }) => !isWeaponDestroyed(weapon, flatIndex)
-      )
+      const liveWeapons = grp.weapons.filter(({ weapon, flatIndex }) => {
+        const wKey = weaponKey(weapon, flatIndex)
+        const lim = getLimitedState(wKey, weapon.tags, weapon.maxUses, weapon.uses)
+        return isDestroyableEquipment({
+          destroyed: isWeaponDestroyed(weapon, flatIndex),
+          tags: weapon.tags,
+          usesRemaining: lim?.remaining,
+        })
+      })
       if (liveWeapons.length > 0) {
         options.push({
           id: `mount_${grp.mountIndex}`,
@@ -503,7 +745,15 @@
     }
     pilot.systems.forEach((sys, idx) => {
       const sysKey = `${sys.id}_${idx}`
-      if (!(combat.destroyedSystems ?? []).includes(sysKey)) {
+      const destroyed = (combat.destroyedSystems ?? []).includes(sysKey)
+      const lim = getLimitedState(`sys_${sysKey}`, sys.tags, sys.maxUses, sys.uses)
+      if (
+        isDestroyableEquipment({
+          destroyed,
+          tags: sys.tags,
+          usesRemaining: lim?.remaining,
+        })
+      ) {
         options.push({
           id: `sys_${sysKey}`,
           kind: 'system',
@@ -583,11 +833,14 @@
     const tagInfo = inspectWeaponTags(w.tags, w.size)
     const loaded = isWeaponLoaded(w, flatIndex)
     const destroyed = isWeaponDestroyed(w, flatIndex)
+    const lim = getLimitedState(weaponKey(w, flatIndex), w.tags, w.maxUses, w.uses)
     const tagCheck = canFireWeaponWithTags(tagInfo, {
       loaded,
       destroyed,
       mode,
       economy: combat.economy,
+      usesRemaining: lim?.remaining,
+      inDangerZone,
     })
     if (!tagCheck.allowed) return tagCheck
     return checkActionGate(
@@ -609,6 +862,7 @@
       return
     }
     rolledWeaponsInModal = []
+    critWeaponsInModal = []
     actionConfirmModal = { mode, presetFlatIndex: flatIndex }
   }
 
@@ -640,14 +894,23 @@
 
     let totalHeatSelf = 0
     const nextWeaponStates = { ...(combat.weaponStates ?? {}) }
+    const nextLimitedUses = { ...(combat.limitedUses ?? {}) }
     let unloadedAny = false
+    let spentLimitedAny = false
 
     for (const { weapon: w, flatIndex } of payload.selectedWeapons) {
       const tagInfo = inspectWeaponTags(w.tags, w.size)
+      const k = weaponKey(w, flatIndex)
       if (tagInfo.loading) {
-        const k = weaponKey(w, flatIndex)
         nextWeaponStates[k] = { ...(nextWeaponStates[k] ?? {}), loaded: false }
         unloadedAny = true
+      }
+      if (tagInfo.limited > 0) {
+        const lim = getLimitedState(k, w.tags, w.maxUses, w.uses)
+        if (lim) {
+          nextLimitedUses[k] = Math.max(0, lim.remaining - 1)
+          spentLimitedAny = true
+        }
       }
       if (tagInfo.heatSelf > 0) {
         totalHeatSelf += tagInfo.heatSelf
@@ -657,6 +920,9 @@
     if (unloadedAny) {
       combat.weaponStates = nextWeaponStates
     }
+    if (spentLimitedAny) {
+      combat.limitedUses = nextLimitedUses
+    }
     if (totalHeatSelf > 0) {
       const heatRes = applyHeatWithRules(currentPilotVitals(), totalHeatSelf)
       applyVitalResult(heatRes)
@@ -665,6 +931,7 @@
     combat.conditions = dropHiddenCondition(combat.conditions).next
     actionConfirmModal = null
     rolledWeaponsInModal = []
+    critWeaponsInModal = []
     scheduleSave()
 
     const actionLabel = payload.mode === 'barrage' ? 'Barragem' : 'Alvejar'
@@ -696,6 +963,13 @@
         const k = weaponKey(attackDialogState.weapon, attackDialogState.flatIndex)
         if (!rolledWeaponsInModal.includes(k)) {
           rolledWeaponsInModal = [...rolledWeaponsInModal, k]
+        }
+        if (payload.isCrit) {
+          if (!critWeaponsInModal.includes(k)) {
+            critWeaponsInModal = [...critWeaponsInModal, k]
+          }
+        } else {
+          critWeaponsInModal = critWeaponsInModal.filter((item) => item !== k)
         }
       }
     }
@@ -738,7 +1012,7 @@
     const dmgStr = formatDamage(w.damage)
     const tagsStr = w.tags.map((t) => t.name).join(', ')
     const parts = [
-      `${w.size} ${w.weaponType}`,
+      localizeWeaponProfile(w.size, w.weaponType),
       rangeStr,
       dmgStr,
       tagsStr,
@@ -803,7 +1077,7 @@
       actorName: pilot.callsign,
       visualDice: buildDamageVisualDice([{ formula: costExpr, rolls: dmg.rolls, keptRolls: dmg.keptRolls }], 'heat'),
     })
-    statusNotice = `Sobrecarga: +${dmg.total} Calor (+1 Rápida imediata)${stressNote}`
+    statusNotice = `Sobrecarga: +${dmg.total} Calor${stressNote}`
   }
 
   async function handleStabilizeConfirm(
@@ -856,8 +1130,11 @@
     combat.corePowerReady && checkActionGate('act_core_system', 'protocol', 'protocol').allowed
   )
   let canBoost = $derived(checkActionGate('act_boost', 'boost', 'quick').allowed)
+  let canGrapple = $derived(checkActionGate('act_grapple', 'grapple', 'quick').allowed)
+  let canRam = $derived(checkActionGate('act_ram', 'ram', 'quick').allowed)
   let canInvade = $derived(checkActionGate('act_invade', 'invade', 'quick').allowed)
   let canHide = $derived(checkActionGate('act_hide', 'hide', 'quick').allowed)
+  let canSearch = $derived(checkActionGate('act_search', 'search', 'quick').allowed)
   let canScan = $derived(checkActionGate('act_scan', 'scan', 'quick').allowed)
   let canPrepare = $derived(checkActionGate('act_prepare', 'prepare', 'quick').allowed)
   let canEject = $derived(
@@ -900,10 +1177,13 @@
     combat.corePowerReady = false
     syncEconomy(spendEconomyAction(combat.economy, 'act_core_system', 'protocol'))
     scheduleSave()
-    await sendActionToChat(
-      `Ativar Frame CORE System (${pilot.frameName})`,
-      `Sistema CORE de ${pilot.mechName} ativado (1 Poder de Núcleo gasto).`
-    )
+    const csTitle = coreSystemInfo?.activeName
+      ? `${coreSystemInfo.activeName} (${pilot.frameName})`
+      : `Ativar Frame CORE System (${pilot.frameName})`
+    const csDetail = coreSystemInfo?.activeEffect
+      ? `${coreSystemInfo.name ? `${coreSystemInfo.name}: ` : ''}${coreSystemInfo.activeEffect}`
+      : `Sistema CORE de ${pilot.mechName} ativado (1 Poder de Núcleo gasto).`
+    await sendActionToChat(csTitle, csDetail)
     statusNotice = `CORE System (${pilot.frameName}) ativado.`
   }
 
@@ -1019,6 +1299,140 @@
     statusNotice = `${name} executado.`
   }
 
+  function openQuickD20Dialog(opts: {
+    actionId: string
+    actionKey: CombatActionKey
+    kicker: string
+    title: string
+    subtitle: string
+    effectText: string
+    modifierLabel: string
+    baseModifier: number
+    category: 'attack' | 'check'
+    dieRole: 'd20' | 'check'
+    dropsHidden: boolean
+    includeAttackOpts: boolean
+  }) {
+    if (!pilot || !checkActionGate(opts.actionId, opts.actionKey, 'quick').allowed) return
+    genericRollState = {
+      actionSpent: false,
+      config: {
+        id: `${opts.actionId}_${Date.now()}`,
+        kicker: opts.kicker,
+        title: opts.title,
+        subtitle: opts.subtitle,
+        effectText: opts.effectText,
+        modifierLabel: opts.modifierLabel,
+        baseModifier: opts.baseModifier,
+        category: opts.category,
+        dieRole: opts.dieRole,
+        initialAccDiff: accDiff,
+        accentTone: 'quick',
+        dropsHidden: opts.dropsHidden,
+        spendAction: {
+          actionId: opts.actionId,
+          actionKey: opts.actionKey,
+          slot: 'quick',
+        },
+        accOptions: opts.includeAttackOpts
+          ? [{ id: 'lockon', label: 'Trava de Mira (+1 P)', delta: 1, note: 'Trava de Mira' }]
+          : [],
+        diffOptions: [
+          {
+            id: 'impaired',
+            label: 'Impedido (+1 Dif)',
+            delta: -1,
+            defaultChecked: statusEval.has('impaired'),
+            note: 'Impedido',
+          },
+          ...(opts.includeAttackOpts
+            ? [{ id: 'braced', label: 'Alvo Suportando (+1 Dif)', delta: -1, note: 'Alvo Suportando' }]
+            : []),
+        ],
+      },
+    }
+  }
+
+  async function handleGenericRollPublished(payload: {
+    category: 'attack' | 'check'
+    title: string
+    detail: string
+    rollTotal: number
+    rollBreakdown: string
+    isCrit: boolean
+    actorName: string
+    visualDice?: VisualDieSpec[]
+  }) {
+    if (genericRollState && !genericRollState.actionSpent && genericRollState.config.spendAction) {
+      const sa = genericRollState.config.spendAction
+      genericRollState.actionSpent = true
+      syncEconomy(spendEconomyAction(combat.economy, sa.actionId, sa.slot))
+      if (genericRollState.config.dropsHidden) {
+        combat.conditions = dropHiddenCondition(combat.conditions).next
+      }
+      scheduleSave()
+    }
+    await publishCombatChatRoll(payload)
+    statusNotice = `${payload.title}: ${payload.rollTotal}${payload.isCrit ? ' (CRÍTICO!)' : ''}`
+  }
+
+  function executeGrappleAction() {
+    if (!pilot) return
+    openQuickD20Dialog({
+      actionId: 'act_grapple',
+      actionKey: 'grapple',
+      kicker: 'AÇÃO RÁPIDA · CORPO A CORPO',
+      title: 'Agarrar',
+      subtitle: 'Alvo Adjacente // vs Evasão',
+      effectText:
+        'No acerto: ambos ficam Engajados; o combatente de menor porte fica Imobilizado.',
+      modifierLabel: 'Brio',
+      baseModifier: pilot.grit,
+      category: 'attack',
+      dieRole: 'd20',
+      dropsHidden: true,
+      includeAttackOpts: true,
+    })
+  }
+
+  function executeRamAction() {
+    if (!pilot) return
+    openQuickD20Dialog({
+      actionId: 'act_ram',
+      actionKey: 'ram',
+      kicker: 'AÇÃO RÁPIDA · CORPO A CORPO',
+      title: 'Empurrar',
+      subtitle: 'Alvo Adjacente // vs Evasão',
+      effectText:
+        'No acerto: empurra o alvo 1 espaço em linha reta para longe de você e você pode derrubá-lo Prostrado.',
+      modifierLabel: 'Brio',
+      baseModifier: pilot.grit,
+      category: 'attack',
+      dieRole: 'd20',
+      dropsHidden: true,
+      includeAttackOpts: true,
+    })
+  }
+
+  function executeSearchAction() {
+    if (!pilot) return
+    openQuickD20Dialog({
+      actionId: 'act_search',
+      actionKey: 'search',
+      kicker: 'AÇÃO RÁPIDA · TESTE CONTESTADO',
+      title: 'Procurar',
+      subtitle: `Sensores ${pilot.combatStats.sensorRange} // Sistemas vs Agilidade`,
+      effectText:
+        'Teste contestado de Sistemas contra Agilidade de um alvo Escondido dentro dos seus Sensores; se vencer, o alvo perde Escondido.',
+      modifierLabel: 'Sistemas',
+      baseModifier: pilot.hase.sys,
+      category: 'check',
+      dieRole: 'check',
+      dropsHidden: false,
+      includeAttackOpts: false,
+    })
+  }
+
   async function executeImprovisedAttack() {
     if (!canImprovised || !pilot) return
     const auto = statusEval.autoDifficulty('melee')
@@ -1033,7 +1447,11 @@
     combat.conditions = dropHiddenCondition(combat.conditions).next
     scheduleSave()
     const autoNote = auto.reasons.length > 0 ? ` [${auto.reasons.join(', ')}]` : ''
-    const detail = `${formatD20Detail(atk)} · Dano: ${dmg.total} Cinético (1d6)${autoNote}`
+    const dmgText =
+      atk.isCrit && dmg.rolls.length > dmg.keptRolls.length
+        ? `Crít. [${dmg.rolls.join(', ')}] → ${dmg.total} Cinético (1d6)`
+        : `${dmg.total} Cinético (1d6)`
+    const detail = `${formatD20Detail(atk)} · Dano: ${dmgText}${autoNote}`
     await publishCombatChatRoll({
       category: 'attack',
       title: 'Improvisar Ataque (Ação Completa)',
@@ -1366,7 +1784,7 @@
             <span class="rule-badge tone-{b.tone}">{b.label}</span>
           {/each}
           {#if combat.economy.inOvercharge}
-            <span class="rule-badge tone-warning">Sobrecarga Ativa: 1 Rápida Grátis</span>
+            <span class="rule-badge tone-overcharge">Sobrecarga Ativa: 1 Rápida Grátis</span>
           {/if}
           {#if combat.economy.prepared}
             <span class="rule-badge tone-info">Ação Preparada</span>
@@ -1529,30 +1947,22 @@
         </div>
       </section>
 
-      <div class="subtabs">
-        <button type="button" class="subtab" class:active={activeTab === 'actions'} onclick={() => (activeTab = 'actions')}>
-          Ações
-        </button>
-        <button type="button" class="subtab" class:active={activeTab === 'weapons'} onclick={() => (activeTab = 'weapons')}>
-          Armas ({pilot.weapons.length})
-        </button>
-        <button type="button" class="subtab" class:active={activeTab === 'systems'} onclick={() => (activeTab = 'systems')}>
-          Sistemas ({pilot.systems.length})
-        </button>
-        <button type="button" class="subtab" class:active={activeTab === 'talents'} onclick={() => (activeTab = 'talents')}>
-          Talentos ({pilot.talents.length})
-        </button>
-        <button type="button" class="subtab" class:active={activeTab === 'conditions'} onclick={() => (activeTab = 'conditions')}>
-          Condições ({combat.conditions.length})
-        </button>
-        <button type="button" class="subtab" class:active={activeTab === 'checks'} onclick={() => (activeTab = 'checks')}>
-          Testes
-        </button>
-      </div>
-
-      <section class="tab-content">
-        {#if activeTab === 'actions'}
-          <div class="cc-actions-panel">
+      <div class="accordion-stack">
+        <!-- Seção: Ações -->
+        <section class="acc-section">
+          <button
+            type="button"
+            class="acc-toggle"
+            class:active={openSections.actions}
+            aria-expanded={openSections.actions}
+            onclick={() => toggleSection('actions')}
+          >
+            <span>Ações</span>
+            <span class="acc-chevron mono">{openSections.actions ? '▾' : '▸'}</span>
+          </button>
+          {#if openSections.actions}
+            <div class="acc-body">
+              <div class="cc-actions-panel">
             <!-- Protocolo / Frame CORE System -->
             <div class="act-row-single">
               <div class="act-pair">
@@ -1577,7 +1987,11 @@
                   class="act-chat-btn act-chat-protocol"
                   class:act-chat-disabled={!canCoreSystem}
                   title="Enviar para o chat"
-                  onclick={() => void sendActionToChat(`Frame CORE System (${pilot?.frameName ?? ''})`, `Poder de Núcleo de ${pilot?.mechName ?? ''}.`)}
+                  onclick={() =>
+                    void sendActionToChat(
+                      `Frame CORE System (${pilot?.frameName ?? ''})${coreSystemInfo?.activeName ? ` — ${coreSystemInfo.activeName}` : ''}`,
+                      coreSystemInfo?.activeEffect || `Poder de Núcleo de ${pilot?.mechName ?? ''}.`
+                    )}
                 >
                   <svg viewBox="0 0 24 24" class="act-chat-svg"><path d="M20 2H4C2.9 2 2 2.9 2 4V22L6 18H20C21.1 18 22 17.1 22 16V4C22 2.9 21.1 2 20 2M18 14H6V12H18V14M18 11H6V9H18V11M18 8H6V6H18V8Z" /></svg>
                 </button>
@@ -1622,6 +2036,60 @@
                     class:act-chat-disabled={!canBoost}
                     title="Enviar para o chat"
                     onclick={() => void sendActionToChat('Impulsionar', `Move até +${pilot?.combatStats.speed ?? 0} espaços adicionais.`)}
+                  >
+                    <svg viewBox="0 0 24 24" class="act-chat-svg"><path d="M20 2H4C2.9 2 2 2.9 2 4V22L6 18H20C21.1 18 22 17.1 22 16V4C22 2.9 21.1 2 20 2M18 14H6V12H18V14M18 11H6V9H18V11M18 8H6V6H18V8Z" /></svg>
+                  </button>
+                </div>
+
+                <!-- Agarrar -->
+                <div class="act-pair">
+                  <button
+                    type="button"
+                    class="act-btn act-quick"
+                    class:act-unavailable={!canGrapple}
+                    disabled={!canGrapple}
+                    title={checkActionGate('act_grapple', 'grapple', 'quick').reason ?? `Agarrar (Ação Rápida · rola 1d20 + ${pilot.grit} vs Evasão)`}
+                    onclick={() => void executeGrappleAction()}
+                  >
+                    <span class="act-ico-wrap">
+                      <svg viewBox="0 0 24 24" class="act-svg"><path d="M12 2L21 7V17L12 22L3 17V7L12 2M12 4.3L5 8.2V15.8L12 19.7L19 15.8V8.2L12 4.3M12 6.5V17.5L17 14.6V9.4L12 6.5Z" /></svg>
+                      {#if !canGrapple}<span class="act-excl" aria-hidden="true">!</span>{/if}
+                    </span>
+                    <span class="act-lbl">Agarrar</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="act-chat-btn act-chat-quick"
+                    class:act-chat-disabled={!canGrapple}
+                    title="Enviar para o chat"
+                    onclick={() => void sendActionToChat('Agarrar', 'Ação Rápida: ataque corpo a corpo (1d20 + Brio) vs Evasão de um alvo adjacente. No acerto, ambos ficam Engajados e o menor porte fica Imobilizado.', 'attack')}
+                  >
+                    <svg viewBox="0 0 24 24" class="act-chat-svg"><path d="M20 2H4C2.9 2 2 2.9 2 4V22L6 18H20C21.1 18 22 17.1 22 16V4C22 2.9 21.1 2 20 2M18 14H6V12H18V14M18 11H6V9H18V11M18 8H6V6H18V8Z" /></svg>
+                  </button>
+                </div>
+
+                <!-- Empurrar -->
+                <div class="act-pair">
+                  <button
+                    type="button"
+                    class="act-btn act-quick"
+                    class:act-unavailable={!canRam}
+                    disabled={!canRam}
+                    title={checkActionGate('act_ram', 'ram', 'quick').reason ?? `Empurrar (Ação Rápida · rola 1d20 + ${pilot.grit} vs Evasão)`}
+                    onclick={() => void executeRamAction()}
+                  >
+                    <span class="act-ico-wrap">
+                      <svg viewBox="0 0 24 24" class="act-svg"><path d="M12 2L21 7V17L12 22L3 17V7L12 2M12 4.3L5 8.2V15.8L12 19.7L19 15.8V8.2L12 4.3M12 6.5V17.5L17 14.6V9.4L12 6.5Z" /></svg>
+                      {#if !canRam}<span class="act-excl" aria-hidden="true">!</span>{/if}
+                    </span>
+                    <span class="act-lbl">Empurrar</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="act-chat-btn act-chat-quick"
+                    class:act-chat-disabled={!canRam}
+                    title="Enviar para o chat"
+                    onclick={() => void sendActionToChat('Empurrar', 'Ação Rápida: ataque corpo a corpo (1d20 + Brio) vs Evasão de um alvo adjacente para empurrar 1 espaço e deixar Prostrado.', 'attack')}
                   >
                     <svg viewBox="0 0 24 24" class="act-chat-svg"><path d="M20 2H4C2.9 2 2 2.9 2 4V22L6 18H20C21.1 18 22 17.1 22 16V4C22 2.9 21.1 2 20 2M18 14H6V12H18V14M18 11H6V9H18V11M18 8H6V6H18V8Z" /></svg>
                   </button>
@@ -1678,6 +2146,33 @@
                     class:act-chat-disabled={!canHide}
                     title="Enviar para o chat"
                     onclick={() => void sendActionToChat('Esconder-se', 'Ação Rápida: adquire o estado Escondido.')}
+                  >
+                    <svg viewBox="0 0 24 24" class="act-chat-svg"><path d="M20 2H4C2.9 2 2 2.9 2 4V22L6 18H20C21.1 18 22 17.1 22 16V4C22 2.9 21.1 2 20 2M18 14H6V12H18V14M18 11H6V9H18V11M18 8H6V6H18V8Z" /></svg>
+                  </button>
+                </div>
+
+                <!-- Procurar -->
+                <div class="act-pair">
+                  <button
+                    type="button"
+                    class="act-btn act-quick"
+                    class:act-unavailable={!canSearch}
+                    disabled={!canSearch}
+                    title={checkActionGate('act_search', 'search', 'quick').reason ?? `Procurar (Ação Rápida · Sistemas 1d20 + ${pilot.hase.sys} vs Agilidade)`}
+                    onclick={() => void executeSearchAction()}
+                  >
+                    <span class="act-ico-wrap">
+                      <svg viewBox="0 0 24 24" class="act-svg"><path d="M12 2L21 7V17L12 22L3 17V7L12 2M12 4.3L5 8.2V15.8L12 19.7L19 15.8V8.2L12 4.3M12 6.5V17.5L17 14.6V9.4L12 6.5Z" /></svg>
+                      {#if !canSearch}<span class="act-excl" aria-hidden="true">!</span>{/if}
+                    </span>
+                    <span class="act-lbl">Procurar</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="act-chat-btn act-chat-quick"
+                    class:act-chat-disabled={!canSearch}
+                    title="Enviar para o chat"
+                    onclick={() => void sendActionToChat('Procurar', `Ação Rápida (Sensores ${pilot?.combatStats.sensorRange ?? 0}): teste contestado de Sistemas vs Agilidade para revelar alvo Escondido.`)}
                   >
                     <svg viewBox="0 0 24 24" class="act-chat-svg"><path d="M20 2H4C2.9 2 2 2.9 2 4V22L6 18H20C21.1 18 22 17.1 22 16V4C22 2.9 21.1 2 20 2M18 14H6V12H18V14M18 11H6V9H18V11M18 8H6V6H18V8Z" /></svg>
                   </button>
@@ -2119,8 +2614,25 @@
                 </button>
               </div>
             </div>
-          </div>
-        {:else if activeTab === 'weapons'}
+            </div>
+            </div>
+          {/if}
+        </section>
+
+        <!-- Seção: Armas -->
+        <section class="acc-section">
+          <button
+            type="button"
+            class="acc-toggle"
+            class:active={openSections.weapons}
+            aria-expanded={openSections.weapons}
+            onclick={() => toggleSection('weapons')}
+          >
+            <span>Armas ({pilot.weapons.length})</span>
+            <span class="acc-chevron mono">{openSections.weapons ? '▾' : '▸'}</span>
+          </button>
+          {#if openSections.weapons}
+            <div class="acc-body">
           {#if weaponMounts.length === 0}
             <div class="empty-tab">Nenhuma arma equipada neste loadout.</div>
           {:else}
@@ -2133,6 +2645,9 @@
 
                 <div class="mount-weapons">
                   {#each mountGroup.weapons as { weapon: w, flatIndex } (`${weaponKey(w, flatIndex)}`)}
+                    {@const wIdKey = weaponKey(w, flatIndex)}
+                    {@const wLim = getLimitedState(wIdKey, w.tags, w.maxUses, w.uses)}
+                    {@const wTagInfo = inspectWeaponTags(w.tags, w.size)}
                     {@const loaded = isWeaponLoaded(w, flatIndex)}
                     {@const destroyed = isWeaponDestroyed(w, flatIndex)}
                     {@const skirmishGate = getWeaponActionState(w, flatIndex, 'skirmish')}
@@ -2191,20 +2706,36 @@
                         </div>
 
                         <div class="wact-right">
-                          <button
-                            type="button"
-                            class="wact-tool-btn"
-                            class:is-unloaded={!loaded}
-                            disabled={readOnly}
-                            title={loaded ? 'Arma Carregada (clique para descarregar)' : 'Arma Descarregada (clique para recarregar)'}
-                            onclick={() => toggleWeaponLoaded(w, flatIndex)}
-                          >
-                            <svg xmlns="http://www.w3.org/2000/svg" viewBox="-11.5 780.5 24 24" class="wact-tool-svg">
-                              <path
-                                d="M-9.28,788.12c1.28,0.34,3.49,2.31,4.9,4.74l1.75,1.15l1.4,2.43l-4.87,2.81l-1.41-2.43l-0.13-2.09 C-9.03,792.3-9.62,789.4-9.28,788.12L-9.28,788.12z M-4.42,785.31c1.28,0.34,3.5,2.31,4.9,4.74l1.75,1.15l1.41,2.43l-3.25,1.87 l-1.41-2.43l-1.75-1.15C-4.16,789.49-4.76,786.59-4.42,785.31L-4.42,785.31z M0.45,782.5c1.28,0.34,3.5,2.31,4.9,4.74l1.75,1.15 l1.4,2.43l-3.24,1.87l-1.4-2.43l-1.75-1.15C0.7,786.68,0.11,783.78,0.45,782.5L0.45,782.5z M-0.29,798.07l0.94,1.62l-4.87,2.81 l-0.94-1.62L-0.29,798.07z M4.57,795.26l0.94,1.62l-3.25,1.87l-0.94-1.62L4.57,795.26z M9.44,792.45l0.94,1.62l-3.24,1.87 l-0.94-1.62L9.44,792.45z"
-                              />
-                            </svg>
-                          </button>
+                          {#if wTagInfo.loading}
+                            <button
+                              type="button"
+                              class="wact-recharge-ind"
+                              class:is-unloaded={!loaded}
+                              disabled={readOnly}
+                              title={loaded ? 'Recarga: Carregada (clique para descarregar)' : 'Recarga necessária (clique para recarregar)'}
+                              onclick={() => toggleWeaponLoaded(w, flatIndex)}
+                            >
+                              <svg viewBox="0 0 24 24" class="wact-ind-svg" aria-hidden="true">
+                                <path d="M17.65,6.35C16.2,4.9 14.21,4 12,4A8,8 0 0,0 4,12A8,8 0 0,0 12,20C15.73,20 18.84,17.45 19.73,14H17.65C16.83,16.33 14.61,18 12,18A6,6 0 0,1 6,12A6,6 0 0,1 12,6C13.66,6 15.14,6.69 16.22,7.78L13,11H20V4L17.65,6.35Z" />
+                              </svg>
+                              <span class="mono">{loaded ? 'PRONTO' : 'RECARREGAR'}</span>
+                            </button>
+                          {:else}
+                            <button
+                              type="button"
+                              class="wact-tool-btn"
+                              class:is-unloaded={!loaded}
+                              disabled={readOnly}
+                              title={loaded ? 'Arma Carregada (clique para descarregar)' : 'Arma Descarregada (clique para recarregar)'}
+                              onclick={() => toggleWeaponLoaded(w, flatIndex)}
+                            >
+                              <svg xmlns="http://www.w3.org/2000/svg" viewBox="-11.5 780.5 24 24" class="wact-tool-svg">
+                                <path
+                                  d="M-9.28,788.12c1.28,0.34,3.49,2.31,4.9,4.74l1.75,1.15l1.4,2.43l-4.87,2.81l-1.41-2.43l-0.13-2.09 C-9.03,792.3-9.62,789.4-9.28,788.12L-9.28,788.12z M-4.42,785.31c1.28,0.34,3.5,2.31,4.9,4.74l1.75,1.15l1.41,2.43l-3.25,1.87 l-1.41-2.43l-1.75-1.15C-4.16,789.49-4.76,786.59-4.42,785.31L-4.42,785.31z M0.45,782.5c1.28,0.34,3.5,2.31,4.9,4.74l1.75,1.15 l1.4,2.43l-3.24,1.87l-1.4-2.43l-1.75-1.15C0.7,786.68,0.11,783.78,0.45,782.5L0.45,782.5z M-0.29,798.07l0.94,1.62l-4.87,2.81 l-0.94-1.62L-0.29,798.07z M4.57,795.26l0.94,1.62l-3.25,1.87l-0.94-1.62L4.57,795.26z M9.44,792.45l0.94,1.62l-3.24,1.87 l-0.94-1.62L9.44,792.45z"
+                                />
+                              </svg>
+                            </button>
+                          {/if}
 
                           <button
                             type="button"
@@ -2244,43 +2775,123 @@
                                 <span class="state-badge badge-unloaded">DESCARREGADA</span>
                               {/if}
                             </div>
-                            <div class="item-meta mono">
-                              {w.size} {w.weaponType}
-                              {#if w.range.length > 0} · {formatRange(w.range)}{/if}
-                              {#if w.damage.length > 0} · {formatDamage(w.damage)}{/if}
+                            <div class="weapon-stats-row">
+                              {#each w.range as r, rIdx (`${r.type}_${rIdx}`)}
+                                {@const rIcon = getRangeIcon(r.type)}
+                                <span class="weapon-stat" title={`${rIcon.label} ${r.val}`}>
+                                  <svg viewBox="-11.5 780.5 24 24" class="wstat-svg" aria-hidden="true">
+                                    <path d={rIcon.path} />
+                                  </svg>
+                                  <b>{r.val}</b>
+                                </span>
+                              {/each}
+                              {#if w.range.length > 0 && w.damage.length > 0}
+                                <span class="wstat-sep">//</span>
+                              {/if}
+                              {#each w.damage as d, dIdx (`${d.type}_${dIdx}`)}
+                                {@const dIcon = getDamageIcon(d.type)}
+                                <span class="weapon-stat {dIcon.cls}" title={`${dIcon.label} ${d.val}`}>
+                                  <svg viewBox="-11.5 780.5 24 24" class="wstat-svg" aria-hidden="true">
+                                    {#if dIcon.flipX}
+                                      <g transform="scale(-1,1)">
+                                        <path d={dIcon.path} />
+                                      </g>
+                                    {:else}
+                                      <path d={dIcon.path} />
+                                    {/if}
+                                  </svg>
+                                  <b>{d.val}</b>
+                                </span>
+                              {/each}
                             </div>
                           </div>
 
-                          {#if w.damage.length > 0}
+                          {#if w.damage.length > 0 || w.effect}
                             <div class="item-actions">
-                              <button
-                                type="button"
-                                class="btn btn-xs"
-                                disabled={destroyed}
-                                onclick={() => openWeaponDamageModal(w, flatIndex, false)}
-                              >
-                                Dano
-                              </button>
-                              <button
-                                type="button"
-                                class="btn btn-xs"
-                                disabled={destroyed}
-                                onclick={() => openWeaponDamageModal(w, flatIndex, true)}
-                              >
-                                Crít.
-                              </button>
+                              {#if w.damage.length > 0}
+                                <button
+                                  type="button"
+                                  class="btn btn-xs"
+                                  disabled={destroyed}
+                                  onclick={() => openWeaponDamageModal(w, flatIndex, false)}
+                                >
+                                  Dano
+                                </button>
+                                <button
+                                  type="button"
+                                  class="btn btn-xs"
+                                  disabled={destroyed}
+                                  onclick={() => openWeaponDamageModal(w, flatIndex, true)}
+                                >
+                                  Crít.
+                                </button>
+                              {/if}
+                              {#if w.effect}
+                                <button
+                                  type="button"
+                                  class="btn btn-xs desc-toggle-btn"
+                                  class:is-open={Boolean(expandedDescriptions[wIdKey])}
+                                  aria-expanded={Boolean(expandedDescriptions[wIdKey])}
+                                  title={expandedDescriptions[wIdKey] ? 'Fechar descrição' : 'Abrir descrição'}
+                                  onclick={() => toggleDesc(wIdKey)}
+                                >
+                                  {expandedDescriptions[wIdKey] ? 'Ocultar ▴' : 'Desc. ▾'}
+                                </button>
+                              {/if}
                             </div>
                           {/if}
                         </div>
 
-                        {#if w.tags.length > 0}
+                        {#if w.tags.length > 0 || wLim || wTagInfo.dangerZone}
                           <div class="tags-row">
                             {#each w.tags as tag, tIdx (tIdx)}
                               <span class="tag-chip">{tag.name}</span>
                             {/each}
+                            {#if wLim}
+                              <div class="hex-uses-bar" title={`Usos disponíveis: ${wLim.remaining}/${wLim.max}`}>
+                                {#each Array.from({ length: wLim.max }, (_, idx) => idx + 1) as n (n)}
+                                  {@const filled = n <= wLim.remaining}
+                                  <button
+                                    type="button"
+                                    class="hex-pip-btn"
+                                    class:is-filled={filled}
+                                    disabled={readOnly || destroyed}
+                                    aria-label={`Definir ${n} usos de ${w.name}`}
+                                    onclick={() => setLimitedUses(wIdKey, w.name, wLim.max, n)}
+                                  >
+                                    <svg viewBox="0 0 24 24" class="hex-svg" aria-hidden="true">
+                                      {#if filled}
+                                        <path d="M21 16.5C21 16.88 20.79 17.21 20.47 17.38L12.57 21.82C12.41 21.94 12.21 22 12 22S11.59 21.94 11.43 21.82L3.53 17.38C3.21 17.21 3 16.88 3 16.5V7.5C3 7.12 3.21 6.79 3.53 6.62L11.43 2.18C11.59 2.06 11.79 2 12 2S12.41 2.06 12.57 2.18L20.47 6.62C20.79 6.79 21 7.12 21 7.5V16.5Z" />
+                                      {:else}
+                                        <path d="M21 16.5C21 16.88 20.79 17.21 20.47 17.38L12.57 21.82C12.41 21.94 12.21 22 12 22S11.59 21.94 11.43 21.82L3.53 17.38C3.21 17.21 3 16.88 3 16.5V7.5C3 7.12 3.21 6.79 3.53 6.62L11.43 2.18C11.59 2.06 11.79 2 12 2S12.41 2.06 12.57 2.18L20.47 6.62C20.79 6.79 21 7.12 21 7.5V16.5M12 4.15L5 8.09V15.91L12 19.85L19 15.91V8.09L12 4.15Z" />
+                                      {/if}
+                                    </svg>
+                                  </button>
+                                {/each}
+                                {#if !readOnly}
+                                  <button
+                                    type="button"
+                                    class="hex-reset-btn"
+                                    disabled={destroyed || wLim.remaining >= wLim.max}
+                                    title="Restaurar cargas"
+                                    aria-label={`Restaurar cargas de ${w.name}`}
+                                    onclick={() => resetLimitedUses(wIdKey, w.name, wLim.max)}
+                                  >
+                                    <svg viewBox="0 0 24 24" class="hex-reset-svg" aria-hidden="true">
+                                      <path d="M17.65,6.35C16.2,4.9 14.21,4 12,4A8,8 0 0,0 4,12A8,8 0 0,0 12,20C15.73,20 18.84,17.45 19.73,14H17.65C16.83,16.33 14.61,18 12,18A6,6 0 0,1 6,12A6,6 0 0,1 12,6C13.66,6 15.14,6.69 16.22,7.78L13,11H20V4L17.65,6.35Z" />
+                                    </svg>
+                                  </button>
+                                {/if}
+                              </div>
+                            {/if}
+                            {#if wTagInfo.dangerZone}
+                              <span class="dz-chip mono" class:is-ok={inDangerZone}>
+                                {inDangerZone ? 'Zona de Perigo: Ativa' : 'Requer Zona de Perigo'}
+                              </span>
+                            {/if}
                           </div>
                         {/if}
-                        {#if w.effect}
+                        {#if w.effect && expandedDescriptions[wIdKey]}
                           <div class="item-desc">{w.effect}</div>
                         {/if}
                       </div>
@@ -2290,28 +2901,96 @@
               </section>
             {/each}
           {/if}
-        {:else if activeTab === 'systems'}
+            </div>
+          {/if}
+        </section>
+
+        <!-- Seção: Sistemas -->
+        <section class="acc-section">
+          <button
+            type="button"
+            class="acc-toggle"
+            class:active={openSections.systems}
+            aria-expanded={openSections.systems}
+            onclick={() => toggleSection('systems')}
+          >
+            <span>Sistemas ({pilot.systems.length})</span>
+            <span class="acc-chevron mono">{openSections.systems ? '▾' : '▸'}</span>
+          </button>
+          {#if openSections.systems}
+            <div class="acc-body">
           <div class="item-card core-card">
             <div class="item-head">
               <div>
-                <div class="item-name">PODER DE NÚCLEO ({pilot.frameName})</div>
+                <div class="item-name">
+                  PODER DE NÚCLEO ({pilot.frameName})
+                  {#if coreSystemInfo?.name}
+                    <span class="core-sys-name">— {coreSystemInfo.name}</span>
+                  {/if}
+                </div>
                 {#if pilot.coreBonusNames.length > 0}
                   <div class="item-meta">Bônus de Núcleo: {pilot.coreBonusNames.join(', ')}</div>
                 {/if}
               </div>
-              <button
-                type="button"
-                class="btn btn-xs"
-                class:btn-accent={combat.corePowerReady}
-                disabled={readOnly}
-                onclick={() => {
-                  combat.corePowerReady = !combat.corePowerReady
-                  scheduleSave()
-                }}
-              >
-                {combat.corePowerReady ? 'Disponível' : 'Gasto'}
-              </button>
+              <div class="item-actions">
+                {#if coreSystemInfo?.description}
+                  <button
+                    type="button"
+                    class="btn btn-xs desc-toggle-btn"
+                    class:is-open={Boolean(expandedDescriptions['core_flavor_desc'])}
+                    aria-expanded={Boolean(expandedDescriptions['core_flavor_desc'])}
+                    title={expandedDescriptions['core_flavor_desc'] ? 'Fechar descrição' : 'Abrir descrição'}
+                    onclick={() => toggleDesc('core_flavor_desc')}
+                  >
+                    {expandedDescriptions['core_flavor_desc'] ? 'Ocultar ▴' : 'Desc. ▾'}
+                  </button>
+                {/if}
+                <button
+                  type="button"
+                  class="btn btn-xs"
+                  class:btn-accent={combat.corePowerReady}
+                  disabled={readOnly}
+                  onclick={() => {
+                    combat.corePowerReady = !combat.corePowerReady
+                    scheduleSave()
+                  }}
+                >
+                  {combat.corePowerReady ? 'Disponível' : 'Gasto'}
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-xs"
+                  title="Enviar Poder de Núcleo para o chat"
+                  onclick={() =>
+                    void sendActionToChat(
+                      `Poder de Núcleo (${pilot?.frameName ?? ''})${coreSystemInfo?.activeName ? ` — ${coreSystemInfo.activeName}` : ''}`,
+                      coreSystemInfo?.activeEffect ||
+                        coreSystemInfo?.passiveEffect ||
+                        `Poder de Núcleo de ${pilot?.mechName ?? ''}.`
+                    )}
+                >
+                  Chat
+                </button>
+              </div>
             </div>
+
+            {#if coreSystemInfo?.passiveEffect}
+              <div class="talent-rank">
+                <strong>Passivo{coreSystemInfo.passiveName ? ` — ${coreSystemInfo.passiveName}` : ''}:</strong>
+                <div class="core-effect-text">{coreSystemInfo.passiveEffect}</div>
+              </div>
+            {/if}
+
+            {#if coreSystemInfo?.activeEffect}
+              <div class="talent-rank">
+                <strong>Ativo{coreSystemInfo.activeName ? ` — ${coreSystemInfo.activeName}` : ''}:</strong>
+                <div class="core-effect-text">{coreSystemInfo.activeEffect}</div>
+              </div>
+            {/if}
+
+            {#if coreSystemInfo?.description && expandedDescriptions['core_flavor_desc']}
+              <div class="item-desc">{coreSystemInfo.description}</div>
+            {/if}
           </div>
 
           {#if pilot.systems.length === 0}
@@ -2319,17 +2998,63 @@
           {:else}
             {#each pilot.systems as sys, i (`${sys.id}_${i}`)}
               {@const sysKey = `${sys.id}_${i}`}
+              {@const sysLimKey = `sys_${sysKey}`}
+              {@const sysLim = getLimitedState(sysLimKey, sys.tags, sys.maxUses, sys.uses)}
+              {@const sysTags = inspectEquipmentTags(sys.tags)}
               {@const sysDestroyed = (combat.destroyedSystems ?? []).includes(sysKey)}
+              {@const sysBlockedDz = sysTags.dangerZone && !inDangerZone}
+              {@const sysBlockedLim = Boolean(sysLim && sysLim.remaining <= 0)}
               <div class="item-card" class:sys-destroyed={sysDestroyed}>
                 <div class="item-head">
                   <div class="item-name">
                     <span class:struck={sysDestroyed}>{sys.name}</span>
                     {#if sysDestroyed}
                       <span class="state-badge badge-destroyed">DESTRUÍDO</span>
+                    {:else if sysBlockedLim}
+                      <span class="state-badge badge-unloaded">ESGOTADO</span>
+                    {:else if sysBlockedDz}
+                      <span class="state-badge badge-dz">ZONA PERIGO</span>
                     {/if}
                   </div>
                   <div class="item-actions">
-                    <span class="tag-chip">{sys.type}</span>
+                    <span class="tag-chip">{localizeSystemType(sys.type)}</span>
+                    {#if sysLim}
+                      <div class="hex-uses-bar" title={`Usos disponíveis: ${sysLim.remaining}/${sysLim.max}`}>
+                        {#each Array.from({ length: sysLim.max }, (_, idx) => idx + 1) as n (n)}
+                          {@const filled = n <= sysLim.remaining}
+                          <button
+                            type="button"
+                            class="hex-pip-btn"
+                            class:is-filled={filled}
+                            disabled={readOnly || sysDestroyed}
+                            aria-label={`Definir ${n} usos de ${sys.name}`}
+                            onclick={() => setLimitedUses(sysLimKey, sys.name, sysLim.max, n)}
+                          >
+                            <svg viewBox="0 0 24 24" class="hex-svg" aria-hidden="true">
+                              {#if filled}
+                                <path d="M21 16.5C21 16.88 20.79 17.21 20.47 17.38L12.57 21.82C12.41 21.94 12.21 22 12 22S11.59 21.94 11.43 21.82L3.53 17.38C3.21 17.21 3 16.88 3 16.5V7.5C3 7.12 3.21 6.79 3.53 6.62L11.43 2.18C11.59 2.06 11.79 2 12 2S12.41 2.06 12.57 2.18L20.47 6.62C20.79 6.79 21 7.12 21 7.5V16.5Z" />
+                              {:else}
+                                <path d="M21 16.5C21 16.88 20.79 17.21 20.47 17.38L12.57 21.82C12.41 21.94 12.21 22 12 22S11.59 21.94 11.43 21.82L3.53 17.38C3.21 17.21 3 16.88 3 16.5V7.5C3 7.12 3.21 6.79 3.53 6.62L11.43 2.18C11.59 2.06 11.79 2 12 2S12.41 2.06 12.57 2.18L20.47 6.62C20.79 6.79 21 7.12 21 7.5V16.5M12 4.15L5 8.09V15.91L12 19.85L19 15.91V8.09L12 4.15Z" />
+                              {/if}
+                            </svg>
+                          </button>
+                        {/each}
+                        {#if !readOnly}
+                          <button
+                            type="button"
+                            class="hex-reset-btn"
+                            disabled={sysDestroyed || sysLim.remaining >= sysLim.max}
+                            title="Restaurar cargas"
+                            aria-label={`Restaurar cargas de ${sys.name}`}
+                            onclick={() => resetLimitedUses(sysLimKey, sys.name, sysLim.max)}
+                          >
+                            <svg viewBox="0 0 24 24" class="hex-reset-svg" aria-hidden="true">
+                              <path d="M17.65,6.35C16.2,4.9 14.21,4 12,4A8,8 0 0,0 4,12A8,8 0 0,0 12,20C15.73,20 18.84,17.45 19.73,14H17.65C16.83,16.33 14.61,18 12,18A6,6 0 0,1 6,12A6,6 0 0,1 12,6C13.66,6 15.14,6.69 16.22,7.78L13,11H20V4L17.65,6.35Z" />
+                            </svg>
+                          </button>
+                        {/if}
+                      </div>
+                    {/if}
                     {#if !readOnly}
                       <button
                         type="button"
@@ -2342,26 +3067,111 @@
                     <button
                       type="button"
                       class="btn btn-xs"
-                      disabled={sysDestroyed}
-                      onclick={() =>
+                      disabled={sysDestroyed || sysBlockedDz || sysBlockedLim}
+                      title={sysBlockedDz ? 'Requer Zona de Perigo (Calor ≥ metade do cap)' : sysBlockedLim ? 'Sem cargas restantes' : 'Ativar/enviar sistema para o chat'}
+                      onclick={() => {
+                        if (sysLim && !readOnly) {
+                          adjustLimitedUses(sysLimKey, sys.name, sysLim.max, -1)
+                        }
                         void publishCombatChatRoll({
                           category: 'system',
                           title: `Sistema: ${sys.name}`,
                           detail: sys.effect || 'Ativado.',
                           actorName: pilot?.callsign,
-                        })}
+                        })
+                      }}
                     >
-                      Chat
+                      {sysLim ? 'Usar' : 'Chat'}
                     </button>
+                    {#if sys.effect}
+                      <button
+                        type="button"
+                        class="btn btn-xs desc-toggle-btn"
+                        class:is-open={Boolean(expandedDescriptions[sysKey])}
+                        aria-expanded={Boolean(expandedDescriptions[sysKey])}
+                        title={expandedDescriptions[sysKey] ? 'Fechar descrição' : 'Abrir descrição'}
+                        onclick={() => toggleDesc(sysKey)}
+                      >
+                        {expandedDescriptions[sysKey] ? 'Ocultar ▴' : 'Desc. ▾'}
+                      </button>
+                    {/if}
                   </div>
                 </div>
-                {#if sys.effect}
+                {#if sys.effect && expandedDescriptions[sysKey]}
                   <div class="item-desc">{sys.effect}</div>
                 {/if}
               </div>
             {/each}
           {/if}
-        {:else if activeTab === 'talents'}
+            </div>
+          {/if}
+        </section>
+
+        <!-- Seção: Traços do Chassi -->
+        <section class="acc-section">
+          <button
+            type="button"
+            class="acc-toggle"
+            class:active={openSections.traits}
+            aria-expanded={openSections.traits}
+            onclick={() => toggleSection('traits')}
+          >
+            <span>Traços ({frameTraitsList.length})</span>
+            <span class="acc-chevron mono">{openSections.traits ? '▾' : '▸'}</span>
+          </button>
+          {#if openSections.traits}
+            <div class="acc-body">
+              {#if frameTraitsList.length === 0}
+                <div class="empty-tab">Nenhum traço registrado para este chassi.</div>
+              {:else}
+                {#each frameTraitsList as tr, i (`${tr.name}_${i}`)}
+                  <div class="item-card">
+                    <div class="item-head">
+                      <div class="item-name">{tr.name}</div>
+                      <div class="item-actions">
+                        {#if tr.use}
+                          <span class="tag-chip">{tr.use === 'Encounter' ? '1/Cena' : tr.use}</span>
+                        {/if}
+                        <button
+                          type="button"
+                          class="btn btn-xs"
+                          title="Enviar traço para o chat"
+                          onclick={() =>
+                            void publishCombatChatRoll({
+                              category: 'system',
+                              title: `Traço (${pilot?.frameName ?? ''}): ${tr.name}`,
+                              detail: tr.description || tr.name,
+                              actorName: pilot?.callsign,
+                            })}
+                        >
+                          Chat
+                        </button>
+                      </div>
+                    </div>
+                    {#if tr.description}
+                      <div class="item-desc">{tr.description}</div>
+                    {/if}
+                  </div>
+                {/each}
+              {/if}
+            </div>
+          {/if}
+        </section>
+
+        <!-- Seção: Talentos -->
+        <section class="acc-section">
+          <button
+            type="button"
+            class="acc-toggle"
+            class:active={openSections.talents}
+            aria-expanded={openSections.talents}
+            onclick={() => toggleSection('talents')}
+          >
+            <span>Talentos ({pilot.talents.length})</span>
+            <span class="acc-chevron mono">{openSections.talents ? '▾' : '▸'}</span>
+          </button>
+          {#if openSections.talents}
+            <div class="acc-body">
           {#if pilot.talents.length === 0}
             <div class="empty-tab">Nenhum talento listado.</div>
           {:else}
@@ -2392,40 +3202,76 @@
               </div>
             {/each}
           {/if}
-        {:else if activeTab === 'conditions'}
-          <StatusConditionsGrid
-            conditions={combat.conditions}
-            {readOnly}
-            onChange={handleConditionsChange}
-          />
-        {:else}
-          <div class="checks-panel">
-            <div class="item-card">
-              <div class="item-head">
-                <div>
-                  <div class="item-name">Teste de Dano Estrutural</div>
-                  <div class="item-meta">Tabela oficial LANCER · Estrutura atual: {combat.structure}/{pilot.vitals.maxStructure}</div>
-                </div>
-                <button type="button" class="btn btn-primary btn-xs" onclick={() => void triggerStructureCheck()}>
-                  Rolar Estrutura
-                </button>
-              </div>
             </div>
+          {/if}
+        </section>
 
-            <div class="item-card">
-              <div class="item-head">
-                <div>
-                  <div class="item-name">Teste de Superaquecimento</div>
-                  <div class="item-meta">Tabela oficial LANCER · Estresse atual: {combat.stress}/{pilot.vitals.maxStress}</div>
+        <!-- Seção: Condições -->
+        <section class="acc-section">
+          <button
+            type="button"
+            class="acc-toggle"
+            class:active={openSections.conditions}
+            aria-expanded={openSections.conditions}
+            onclick={() => toggleSection('conditions')}
+          >
+            <span>Condições ({combat.conditions.length})</span>
+            <span class="acc-chevron mono">{openSections.conditions ? '▾' : '▸'}</span>
+          </button>
+          {#if openSections.conditions}
+            <div class="acc-body">
+              <StatusConditionsGrid
+                conditions={combat.conditions}
+                {readOnly}
+                onChange={handleConditionsChange}
+              />
+            </div>
+          {/if}
+        </section>
+
+        <!-- Seção: Testes -->
+        <section class="acc-section">
+          <button
+            type="button"
+            class="acc-toggle"
+            class:active={openSections.checks}
+            aria-expanded={openSections.checks}
+            onclick={() => toggleSection('checks')}
+          >
+            <span>Testes</span>
+            <span class="acc-chevron mono">{openSections.checks ? '▾' : '▸'}</span>
+          </button>
+          {#if openSections.checks}
+            <div class="acc-body">
+              <div class="checks-panel">
+                <div class="item-card">
+                  <div class="item-head">
+                    <div>
+                      <div class="item-name">Teste de Dano Estrutural</div>
+                      <div class="item-meta">Tabela oficial LANCER · Estrutura atual: {combat.structure}/{pilot.vitals.maxStructure}</div>
+                    </div>
+                    <button type="button" class="btn btn-primary btn-xs" onclick={() => void triggerStructureCheck()}>
+                      Rolar Estrutura
+                    </button>
+                  </div>
                 </div>
-                <button type="button" class="btn btn-accent btn-xs" onclick={() => void triggerStressCheck()}>
-                  Rolar Estresse
-                </button>
+
+                <div class="item-card">
+                  <div class="item-head">
+                    <div>
+                      <div class="item-name">Teste de Superaquecimento</div>
+                      <div class="item-meta">Tabela oficial LANCER · Estresse atual: {combat.stress}/{pilot.vitals.maxStress}</div>
+                    </div>
+                    <button type="button" class="btn btn-accent btn-xs" onclick={() => void triggerStressCheck()}>
+                      Rolar Estresse
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
-          </div>
-        {/if}
-      </section>
+          {/if}
+        </section>
+      </div>
     </div>
 
     <PendingCheckBanner
@@ -2478,14 +3324,19 @@
         mounts={weaponMounts}
         presetFlatIndex={actionConfirmModal.presetFlatIndex}
         weaponStates={combat.weaponStates ?? {}}
+        limitedUses={combat.limitedUses ?? {}}
+        pilotEng={pilot.hase.eng}
+        {inDangerZone}
         economy={normalizeTurnEconomy(combat.economy)}
         rolledWeaponKeys={rolledWeaponsInModal}
+        critWeaponKeys={critWeaponsInModal}
         onOpenWeaponAttack={(weapon, flatIndex) => (attackDialogState = { weapon, flatIndex })}
-        onOpenWeaponDamage={(weapon, flatIndex) => openWeaponDamageModal(weapon, flatIndex, false)}
+        onOpenWeaponDamage={(weapon, flatIndex, isCrit) => openWeaponDamageModal(weapon, flatIndex, Boolean(isCrit))}
         onConfirm={(p) => void handleConfirmWeaponAction(p)}
         onCancel={() => {
           actionConfirmModal = null
           rolledWeaponsInModal = []
+          critWeaponsInModal = []
         }}
       />
     {/if}
@@ -2502,6 +3353,16 @@
         pilotCallsign={pilot.callsign}
         onRollPublished={(p) => handleAttackRollPublished(p)}
         onClose={() => (attackDialogState = null)}
+      />
+    {/if}
+
+    {#if genericRollState}
+      <D20RollDialog
+        config={genericRollState.config}
+        talents={pilot.talents}
+        pilotCallsign={pilot.callsign}
+        onRollPublished={(p) => handleGenericRollPublished(p)}
+        onClose={() => (genericRollState = null)}
       />
     {/if}
 
@@ -2611,6 +3472,11 @@
     color: var(--warning);
   }
 
+  .rule-badge.tone-overcharge {
+    border-color: var(--action-overcharge);
+    color: var(--action-overcharge);
+  }
+
   .rule-badge.tone-error {
     border-color: var(--error);
     color: var(--error);
@@ -2676,9 +3542,12 @@
     background: var(--secondary);
   }
 
-  .tile-full,
+  .tile-full {
+    background: var(--action-full);
+  }
+
   .tile-quick {
-    background: var(--info);
+    background: var(--action-quick);
   }
 
   .tile-move {
@@ -2686,7 +3555,7 @@
   }
 
   .tile-overcharge {
-    background: var(--warning);
+    background: var(--action-overcharge);
   }
 
   .tile-overcharge .tile-svg {
@@ -2769,34 +3638,61 @@
     color: var(--stark);
   }
 
-  .subtabs {
+  .accordion-stack {
     display: flex;
-    gap: 4px;
-    flex-wrap: wrap;
-    border-bottom: 1px solid var(--panel-border);
-    padding-bottom: 6px;
+    flex-direction: column;
+    gap: 6px;
   }
 
-  .subtab {
-    padding: 4px 9px;
-    background: transparent;
+  .acc-section {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .acc-toggle {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 6px 10px;
+    background: var(--surface);
     border: 1px solid var(--panel-border);
-    color: var(--subtle);
+    border-radius: 0;
+    color: var(--text);
     font-size: 11px;
     font-weight: 700;
     text-transform: uppercase;
+    letter-spacing: 0.04em;
+    cursor: pointer;
+    text-align: left;
   }
 
-  .subtab.active {
-    background: var(--accent);
-    border-color: var(--accent);
+  .acc-toggle:hover {
+    background: var(--surface-hover);
     color: var(--stark);
   }
 
-  .tab-content {
+  .acc-toggle.active {
+    background: var(--panel);
+    border-color: var(--accent);
+    border-left: 3px solid var(--primary);
+    color: var(--stark);
+  }
+
+  .acc-chevron {
+    font-size: 12px;
+    color: var(--subtle);
+  }
+
+  .acc-toggle.active .acc-chevron {
+    color: var(--stark);
+  }
+
+  .acc-body {
     display: flex;
     flex-direction: column;
     gap: 8px;
+    padding-top: 6px;
   }
 
   /* COMP/CON Actions Panel */
@@ -2898,17 +3794,16 @@
 
   .act-quick,
   .act-quick-tech {
-    background: var(--info);
+    background: var(--action-quick);
   }
 
   .act-full,
   .act-full-tech {
-    background: var(--weapon);
-    border: 1px solid var(--info);
+    background: var(--action-full);
   }
 
   .act-overcharge {
-    background: var(--warning);
+    background: var(--action-overcharge);
     color: var(--anti);
   }
 
@@ -2969,15 +3864,15 @@
   }
 
   .act-chat-quick {
-    color: var(--info);
+    color: var(--action-quick);
   }
 
   .act-chat-full {
-    color: var(--secondary);
+    color: var(--action-full);
   }
 
   .act-chat-overcharge {
-    color: var(--warning);
+    color: var(--action-overcharge);
   }
 
   .act-chat-reaction {
@@ -3038,6 +3933,47 @@
     color: var(--subtle);
   }
 
+  .weapon-stats-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    font-size: 12px;
+    color: var(--stark);
+    margin-top: 2px;
+  }
+
+  .weapon-stat {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+  }
+
+  .weapon-stat b {
+    font-weight: 700;
+    color: var(--stark);
+  }
+
+  .wstat-svg {
+    width: 15px;
+    height: 15px;
+    fill: currentColor;
+    flex-shrink: 0;
+  }
+
+  .wstat-sep {
+    opacity: 0.5;
+    color: var(--subtle);
+    font-family: var(--font-mono);
+  }
+
+  .dmg-kinetic { color: var(--subtle); }
+  .dmg-energy { color: var(--secondary); }
+  .dmg-explosive { color: var(--warning); }
+  .dmg-burn { color: var(--error); }
+  .dmg-heat { color: var(--accent); }
+  .dmg-variable { color: var(--text); }
+
   .item-actions {
     display: flex;
     gap: 4px;
@@ -3057,10 +3993,156 @@
     color: var(--text);
   }
 
+  .hex-uses-bar {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 1px 4px;
+    background: var(--bg);
+    border: 1px solid var(--panel-border);
+  }
+
+  .hex-pip-btn {
+    width: 17px;
+    height: 17px;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: var(--subtle);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+  }
+
+  .hex-pip-btn.is-filled {
+    color: var(--secondary);
+  }
+
+  .hex-pip-btn:hover:not(:disabled) {
+    color: var(--stark);
+  }
+
+  .hex-svg {
+    width: 15px;
+    height: 15px;
+    fill: currentColor;
+  }
+
+  .hex-reset-btn {
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    margin-left: 2px;
+    border: 1px solid var(--panel-border);
+    background: var(--surface);
+    color: var(--subtle);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+  }
+
+  .hex-reset-btn:hover:not(:disabled) {
+    color: var(--stark);
+    border-color: var(--secondary);
+  }
+
+  .hex-reset-btn:disabled {
+    opacity: 0.35;
+    cursor: default;
+  }
+
+  .hex-reset-svg {
+    width: 12px;
+    height: 12px;
+    fill: currentColor;
+  }
+
+  .wact-recharge-ind {
+    height: 24px;
+    padding: 0 6px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    background: var(--panel);
+    border: 1px solid var(--success);
+    color: var(--success);
+    font-size: 9px;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+  }
+
+  .wact-recharge-ind.is-unloaded {
+    background: var(--primary);
+    border-color: var(--error);
+    color: var(--stark);
+  }
+
+  .wact-ind-svg {
+    width: 13px;
+    height: 13px;
+    fill: currentColor;
+  }
+
+  .limited-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 1px 5px;
+    border: 1px solid var(--secondary);
+    background: var(--panel);
+    color: var(--stark);
+    font-size: 10px;
+    font-weight: 700;
+  }
+
+  .limited-pill.is-empty {
+    border-color: var(--error);
+    color: var(--error);
+  }
+
+  .lim-step {
+    width: 15px;
+    height: 15px;
+    padding: 0;
+    border: 1px solid var(--panel-border);
+    background: var(--surface);
+    color: var(--stark);
+    font-size: 10px;
+    line-height: 1;
+  }
+
+  .dz-chip,
+  .badge-dz {
+    font-size: 10px;
+    padding: 1px 5px;
+    border: 1px solid var(--warning);
+    color: var(--warning);
+  }
+
+  .dz-chip.is-ok {
+    border-color: var(--error);
+    color: var(--error);
+  }
+
   .item-desc {
     font-size: 12px;
     color: var(--subtle);
     line-height: 1.4;
+    white-space: pre-line;
+    border-top: 1px solid var(--panel-border);
+    padding-top: 5px;
+    margin-top: 2px;
+  }
+
+  .desc-toggle-btn {
+    color: var(--subtle);
+  }
+
+  .desc-toggle-btn.is-open {
+    border-color: var(--secondary);
+    color: var(--secondary);
   }
 
   .talent-rank {
@@ -3073,6 +4155,16 @@
 
   .talent-rank strong {
     color: var(--text);
+  }
+
+  .core-sys-name {
+    color: var(--text);
+    font-weight: 600;
+  }
+
+  .core-effect-text {
+    white-space: pre-line;
+    margin-top: 2px;
   }
 
   .checks-panel {
@@ -3171,20 +4263,19 @@
   }
 
   .wact-quick {
-    background: var(--info);
+    background: var(--action-quick);
   }
 
   .wact-quick:hover:not(:disabled) {
-    background: var(--secondary);
+    opacity: 0.9;
   }
 
   .wact-full {
-    background: var(--weapon);
-    border: 1px solid var(--info);
+    background: var(--action-full);
   }
 
   .wact-full:hover:not(:disabled) {
-    background: var(--info);
+    opacity: 0.9;
   }
 
   .wact-icon {
@@ -3213,11 +4304,11 @@
   }
 
   .wact-chat-quick {
-    color: var(--info);
+    color: var(--action-quick);
   }
 
   .wact-chat-full {
-    color: var(--secondary);
+    color: var(--action-full);
   }
 
   .wact-chat-white {

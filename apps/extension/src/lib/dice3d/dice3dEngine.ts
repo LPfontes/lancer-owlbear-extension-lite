@@ -9,13 +9,20 @@
 import type * as ThreeNs from 'three'
 import {
   DICE_ATLAS_URLS,
+  DICE_THEMES,
   DIE_MESH_SPECS,
   DIE_ROLE_PALETTES,
   normalizeDieSides,
   type DieVisualRole,
   type SupportedDieSides,
 } from './diceMeshes.ts'
-import type { VisualDieSpec } from './dice3dStore.ts'
+import {
+  DICE_3D_ROLL_DURATION_MS,
+  getDice3DTheme,
+  type VisualDieSpec,
+} from './dice3dStore.ts'
+
+import { resolveDieCollisions, separateTargetSlots } from './dice3dCollision.ts'
 
 type ThreeModule = typeof ThreeNs
 
@@ -23,7 +30,7 @@ interface LoadedDieAsset {
   geometry: ThreeNs.BufferGeometry
   meshRotation: ThreeNs.Euler
   faceDirs: Record<number, ThreeNs.Vector3>
-  radius: number
+  baseRadius: number
 }
 
 interface ActiveDieSim {
@@ -33,23 +40,30 @@ interface ActiveDieSim {
   angVel: ThreeNs.Vector3
   targetPos: ThreeNs.Vector3
   targetQuat: ThreeNs.Quaternion
+  radius: number
   settled: boolean
 }
 
-const FLOOR_Y = 0.09
-const WALL_X = 0.44
-const WALL_Z = 0.56
+interface PbrTextureSet {
+  albedo: ThreeNs.Texture
+  orm: ThreeNs.Texture
+  normal: ThreeNs.Texture
+}
+
+const FLOOR_Y = 0.115
+const WALL_X = 0.43
+const WALL_Z = 0.35
 const GRAVITY = -11.5
-const ROLL_DURATION_SEC = 1.05
+const ROLL_DURATION_SEC = DICE_3D_ROLL_DURATION_MS / 1000
+const PHYSICS_SUBSTEPS = 2
 
 function randomRange(min: number, max: number): number {
   return min + Math.random() * (max - min)
 }
 
-function hexToRgb(hex: string): [number, number, number] {
-  const clean = hex.replace('#', '')
-  const num = Number.parseInt(clean, 16)
-  return [(num >> 16) & 255, (num >> 8) & 255, num & 255]
+function parseHexColor(THREE: ThreeModule, hex: string): ThreeNs.Color {
+  const clean = /^#[0-9a-f]{8}$/i.test(hex.trim()) ? hex.trim().slice(0, 7) : hex.trim()
+  return new THREE.Color(clean)
 }
 
 export class Dice3DRenderer {
@@ -57,12 +71,12 @@ export class Dice3DRenderer {
   private renderer!: ThreeNs.WebGLRenderer
   private scene!: ThreeNs.Scene
   private camera!: ThreeNs.PerspectiveCamera
+  private envTex: ThreeNs.Texture | null = null
   private loader!: InstanceType<typeof import('three/examples/jsm/loaders/GLTFLoader.js').GLTFLoader>
 
   private assetCache = new Map<SupportedDieSides, LoadedDieAsset>()
-  private albedoImg: HTMLImageElement | null = null
-  private normalMap: ThreeNs.Texture | null = null
-  private materialCache = new Map<DieVisualRole, ThreeNs.MeshStandardMaterial>()
+  private pbrSets: { iron?: PbrTextureSet; galaxy?: PbrTextureSet } = {}
+  private materialCache = new Map<string, ThreeNs.Material>()
 
   private activeDice: ActiveDieSim[] = []
   private animFrameId: number | null = null
@@ -74,12 +88,13 @@ export class Dice3DRenderer {
 
   static async create(canvas: HTMLCanvasElement, width: number, height: number): Promise<Dice3DRenderer | null> {
     try {
-      const [THREE, { GLTFLoader }] = await Promise.all([
+      const [THREE, { GLTFLoader }, { RoomEnvironment }] = await Promise.all([
         import('three'),
         import('three/examples/jsm/loaders/GLTFLoader.js'),
+        import('three/examples/jsm/environments/RoomEnvironment.js'),
       ])
       const instance = new Dice3DRenderer()
-      instance.init(THREE, GLTFLoader, canvas, width, height)
+      instance.init(THREE, GLTFLoader, RoomEnvironment, canvas, width, height)
       return instance
     } catch {
       return null
@@ -89,6 +104,7 @@ export class Dice3DRenderer {
   private init(
     THREE: ThreeModule,
     GLTFLoaderCtor: typeof import('three/examples/jsm/loaders/GLTFLoader.js').GLTFLoader,
+    RoomEnvironmentCtor: typeof import('three/examples/jsm/environments/RoomEnvironment.js').RoomEnvironment,
     canvas: HTMLCanvasElement,
     width: number,
     height: number
@@ -105,13 +121,20 @@ export class Dice3DRenderer {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
     this.renderer.setSize(width, height, false)
     this.renderer.shadowMap.enabled = true
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap
+    this.renderer.shadowMap.type = THREE.PCFShadowMap
 
     this.scene = new THREE.Scene()
+    const pmrem = new THREE.PMREMGenerator(this.renderer)
+    const roomEnv = new RoomEnvironmentCtor()
+    const rt = pmrem.fromScene(roomEnv, 0.04)
+    this.envTex = rt.texture
+    this.scene.environment = this.envTex
+    roomEnv.dispose()
+    pmrem.dispose()
 
     this.camera = new THREE.PerspectiveCamera(34, width / height, 0.1, 20)
-    this.camera.position.set(0, 2.15, 0.48)
-    this.camera.lookAt(0, 0, 0.04)
+    this.camera.position.set(0, 1.52, 0.34)
+    this.camera.lookAt(0, 0, 0.03)
 
     // Studio 3-point lighting matching gms_dark tones (no heavy HDR needed)
     const hemi = new THREE.HemisphereLight('#e4e5d1', '#11151c', 1.35)
@@ -121,12 +144,12 @@ export class Dice3DRenderer {
     key.position.set(1.2, 3.0, 1.1)
     key.castShadow = true
     key.shadow.mapSize.set(512, 512)
-    key.shadow.camera.near = 0.5
-    key.shadow.camera.far = 6
-    key.shadow.camera.left = -1.1
-    key.shadow.camera.right = 1.1
-    key.shadow.camera.top = 1.1
-    key.shadow.camera.bottom = -1.1
+    key.shadow.camera.near = 0.3
+    key.shadow.camera.far = 5
+    key.shadow.camera.left = -0.85
+    key.shadow.camera.right = 0.85
+    key.shadow.camera.top = 0.85
+    key.shadow.camera.bottom = -0.85
     this.scene.add(key)
 
     const rim = new THREE.DirectionalLight('#48a6a7', 0.85)
@@ -149,66 +172,107 @@ export class Dice3DRenderer {
     this.renderer.setSize(width, height, false)
   }
 
-  private async ensureAtlasTextures() {
+  private async ensurePbrSet(kind: 'iron' | 'galaxy'): Promise<PbrTextureSet> {
+    const existing = this.pbrSets[kind]
+    if (existing) return existing
+
     const THREE = this.three
-    if (!this.albedoImg) {
-      this.albedoImg = await new Promise<HTMLImageElement>((resolve, reject) => {
-        const img = new Image()
-        img.crossOrigin = 'anonymous'
-        img.onload = () => resolve(img)
-        img.onerror = (err) => reject(err)
-        img.src = DICE_ATLAS_URLS.albedo
-      })
-    }
-    if (!this.normalMap) {
-      const texLoader = new THREE.TextureLoader()
-      this.normalMap = await texLoader.loadAsync(DICE_ATLAS_URLS.normal)
-      this.normalMap.flipY = false
-      this.normalMap.colorSpace = THREE.NoColorSpace
-    }
+    const texLoader = new THREE.TextureLoader()
+    const urls = DICE_ATLAS_URLS[kind]
+    const [albedo, orm, normal] = await Promise.all([
+      texLoader.loadAsync(urls.albedo),
+      texLoader.loadAsync(urls.orm),
+      texLoader.loadAsync(urls.normal),
+    ])
+
+    albedo.flipY = false
+    albedo.colorSpace = THREE.SRGBColorSpace
+    orm.flipY = false
+    orm.colorSpace = THREE.LinearSRGBColorSpace
+    normal.flipY = false
+    normal.colorSpace = THREE.LinearSRGBColorSpace
+
+    const set: PbrTextureSet = { albedo, orm, normal }
+    this.pbrSets[kind] = set
+    return set
   }
 
-  private async getMaterialForRole(role: DieVisualRole): Promise<ThreeNs.MeshStandardMaterial> {
-    const cached = this.materialCache.get(role)
+  private async getMaterialForRole(role: DieVisualRole): Promise<ThreeNs.Material> {
+    const theme = getDice3DTheme()
+    const themeEntry = DICE_THEMES[theme] ?? DICE_THEMES.gms
+    const useGalaxy = themeEntry.useGalaxyBase && (role === 'd20' || role === 'check')
+    const cacheKey = `${theme}_${role}_${useGalaxy ? 'gal' : 'irn'}`
+    const cached = this.materialCache.get(cacheKey)
     if (cached) return cached
 
-    await this.ensureAtlasTextures()
     const THREE = this.three
-    const img = this.albedoImg!
-    const palette = DIE_ROLE_PALETTES[role] ?? DIE_ROLE_PALETTES.d20
-    const [br, bg, bb] = hexToRgb(palette.body)
-    const [nr, ng, nb] = hexToRgb(palette.numbers)
 
-    // Downscale 1024 -> 512 for fast lightweight canvas recolor
-    const size = 512
-    const c = document.createElement('canvas')
-    c.width = size
-    c.height = size
-    const ctx = c.getContext('2d')!
-    ctx.drawImage(img, 0, 0, size, size)
-    const imgData = ctx.getImageData(0, 0, size, size)
-    const data = imgData.data
-    for (let i = 0; i < data.length; i += 4) {
-      const lum = (data[i] + data[i + 1] + data[i + 2]) / 3
-      const t = Math.max(0, Math.min(1, (lum - 70) / 85))
-      data[i] = Math.round(nr + (br - nr) * t)
-      data[i + 1] = Math.round(ng + (bg - ng) * t)
-      data[i + 2] = Math.round(nb + (bb - nb) * t)
+    if (useGalaxy) {
+      const pbr = await this.ensurePbrSet('galaxy')
+      const mat = new THREE.MeshPhysicalMaterial({
+        map: pbr.albedo,
+        aoMap: pbr.orm,
+        roughnessMap: pbr.orm,
+        metalnessMap: pbr.orm,
+        normalMap: pbr.normal,
+        clearcoat: 1,
+        clearcoatRoughness: 0.28,
+        envMapIntensity: 1.25,
+      })
+      this.materialCache.set(cacheKey, mat)
+      return mat
     }
-    ctx.putImageData(imgData, 0, 0)
 
-    const tex = new THREE.CanvasTexture(c)
-    tex.flipY = false
-    tex.colorSpace = THREE.SRGBColorSpace
-    tex.anisotropy = 4
+    const pbr = await this.ensurePbrSet('iron')
+    const palette =
+      role === 'd20' || role === 'check'
+        ? themeEntry.d20
+        : role === 'dmg'
+          ? themeEntry.dmg
+          : (DIE_ROLE_PALETTES[role] ?? DIE_ROLE_PALETTES.d20)
 
+    const numColor = parseHexColor(THREE, palette.numbers)
     const mat = new THREE.MeshStandardMaterial({
-      map: tex,
-      normalMap: this.normalMap,
-      roughness: 0.36,
-      metalness: role === 'dmg' ? 0.35 : 0.48,
+      color: parseHexColor(THREE, palette.body),
+      map: pbr.albedo,
+      aoMap: pbr.orm,
+      roughnessMap: pbr.orm,
+      metalnessMap: pbr.orm,
+      normalMap: pbr.normal,
+      metalness: 1,
+      envMapIntensity: 1.25,
     })
-    this.materialCache.set(role, mat)
+    mat.customProgramCacheKey = () => 'lancer-iron-num-tint-v1'
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uNumberColor = { value: numColor }
+      shader.uniforms.uNumberLift = { value: 0.32 }
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          'void main() {',
+          'uniform vec3 uNumberColor;\nuniform float uNumberLift;\nvoid main() {'
+        )
+        .replace(
+          '#include <map_fragment>',
+          `#include <map_fragment>
+          float diceNumMask = 0.0;
+          #ifdef USE_MAP
+            float albLum = dot(sampledDiffuseColor.rgb, vec3(0.299, 0.587, 0.114));
+            diceNumMask = 1.0 - smoothstep(0.012, 0.14, albLum);
+            diffuseColor.rgb = mix(diffuseColor.rgb, uNumberColor, diceNumMask);
+          #endif`
+        )
+        .replace(
+          '#include <metalnessmap_fragment>',
+          `#include <metalnessmap_fragment>
+          metalnessFactor = mix(metalnessFactor, 0.05, diceNumMask);`
+        )
+        .replace(
+          '#include <emissivemap_fragment>',
+          `#include <emissivemap_fragment>
+          totalEmissiveRadiance += uNumberColor * diceNumMask * uNumberLift;`
+        )
+    }
+    this.materialCache.set(cacheKey, mat)
     return mat
   }
 
@@ -241,7 +305,7 @@ export class Dice3DRenderer {
       geometry,
       meshRotation,
       faceDirs,
-      radius: (geometry.boundingSphere?.radius ?? 1.0) * 0.1,
+      baseRadius: geometry.boundingSphere?.radius ?? 1.0,
     }
     this.assetCache.set(sides, asset)
     return asset
@@ -269,9 +333,12 @@ export class Dice3DRenderer {
     // Preload unique assets & materials in parallel
     const uniqueSides = [...new Set(specs.map((s) => normalizeDieSides(s.sides)))]
     const uniqueRoles = [...new Set(specs.map((s) => s.role ?? (s.sides === 20 ? 'd20' : 'dmg')))]
+    const roleMaterials = new Map<DieVisualRole, ThreeNs.Material>()
     await Promise.all([
       ...uniqueSides.map((s) => this.getDieAsset(s)),
-      ...uniqueRoles.map((r) => this.getMaterialForRole(r)),
+      ...uniqueRoles.map(async (r) => {
+        roleMaterials.set(r, await this.getMaterialForRole(r))
+      }),
     ])
 
     if (this.disposed) return
@@ -295,10 +362,11 @@ export class Dice3DRenderer {
       const sides = normalizeDieSides(spec.sides)
       const role = spec.role ?? (spec.sides === 20 ? 'd20' : 'dmg')
       const asset = this.assetCache.get(sides)!
-      const mat = this.materialCache.get(role)!
+      const mat = roleMaterials.get(role)!
 
       const wrapper = new THREE.Group()
-      wrapper.scale.setScalar(0.115)
+      const dieScale = count <= 2 ? 0.155 : count <= 4 ? 0.14 : 0.12
+      wrapper.scale.setScalar(dieScale)
 
       const mesh = new THREE.Mesh(asset.geometry, mat)
       mesh.rotation.copy(asset.meshRotation)
@@ -306,9 +374,9 @@ export class Dice3DRenderer {
       mesh.receiveShadow = true
       wrapper.add(mesh)
 
-      const spawnX = randomRange(-0.32, 0.32)
-      const spawnZ = randomRange(-0.42, 0.42)
-      const spawnY = randomRange(0.7, 0.96) + i * 0.05
+      const spawnX = randomRange(-0.26, 0.26)
+      const spawnZ = randomRange(-0.22, 0.22)
+      const spawnY = randomRange(0.55, 0.78) + i * 0.04
       const pos = new THREE.Vector3(spawnX, spawnY, spawnZ)
 
       // Launch inward like DiceThrower.ts
@@ -331,12 +399,15 @@ export class Dice3DRenderer {
 
       // Resolve exact face normal vector for the rolled value
       const fallbackVal = Object.keys(asset.faceDirs).map(Number)[0] ?? 1
-      const targetVal =
-        sides === 10 && spec.value === 10
-          ? 0
-          : asset.faceDirs[spec.value]
-            ? spec.value
-            : fallbackVal
+      let targetVal = spec.value
+      if (sides === 10 && spec.value === 10) {
+        targetVal = 0
+      } else if (sides === 100) {
+        targetVal = spec.value === 100 || spec.value === 0 ? 0 : Math.floor(spec.value / 10) * 10
+      }
+      if (!asset.faceDirs[targetVal]) {
+        targetVal = fallbackVal
+      }
       const faceDir = asset.faceDirs[targetVal] ?? up
       const alignQuat = new THREE.Quaternion().setFromUnitVectors(faceDir, up)
       const yawQuat = new THREE.Quaternion().setFromAxisAngle(up, randomRange(-Math.PI, Math.PI))
@@ -355,9 +426,18 @@ export class Dice3DRenderer {
         angVel,
         targetPos,
         targetQuat,
+        radius: asset.baseRadius * dieScale * 0.85,
         settled: false,
       })
     }
+
+    resolveDieCollisions(this.activeDice, {
+      applyImpulse: false,
+      floorY: FLOOR_Y,
+      wallX: WALL_X,
+      wallZ: WALL_Z,
+    })
+    separateTargetSlots(this.activeDice, WALL_X, WALL_Z)
 
     this.animStartMs = performance.now()
     let prevMs = this.animStartMs
@@ -370,44 +450,64 @@ export class Dice3DRenderer {
       const settleT = Math.max(0, Math.min(1, (elapsed - 0.52) / (ROLL_DURATION_SEC - 0.52)))
       const smoothSettle = settleT * settleT * (3 - 2 * settleT)
 
-      for (const d of this.activeDice) {
-        if (elapsed < 0.72) {
-          d.vel.y += GRAVITY * dt
-          d.pos.addScaledVector(d.vel, dt)
+      if (elapsed < 0.72) {
+        const subDt = dt / PHYSICS_SUBSTEPS
+        for (let s = 0; s < PHYSICS_SUBSTEPS; s++) {
+          for (const d of this.activeDice) {
+            d.vel.y += GRAVITY * subDt
+            d.pos.addScaledVector(d.vel, subDt)
 
-          if (d.pos.y < FLOOR_Y) {
-            d.pos.y = FLOOR_Y
-            d.vel.y = Math.abs(d.vel.y) * 0.44
-            d.vel.x *= 0.82
-            d.vel.z *= 0.82
-            d.angVel.multiplyScalar(0.84)
-          }
-          if (d.pos.x > WALL_X) {
-            d.pos.x = WALL_X
-            d.vel.x = -Math.abs(d.vel.x) * 0.78
-          } else if (d.pos.x < -WALL_X) {
-            d.pos.x = -WALL_X
-            d.vel.x = Math.abs(d.vel.x) * 0.78
-          }
-          if (d.pos.z > WALL_Z) {
-            d.pos.z = WALL_Z
-            d.vel.z = -Math.abs(d.vel.z) * 0.78
-          } else if (d.pos.z < -WALL_Z) {
-            d.pos.z = -WALL_Z
-            d.vel.z = Math.abs(d.vel.z) * 0.78
+            if (d.pos.y < FLOOR_Y) {
+              d.pos.y = FLOOR_Y
+              d.vel.y = Math.abs(d.vel.y) * 0.44
+              d.vel.x *= Math.pow(0.82, 1 / PHYSICS_SUBSTEPS)
+              d.vel.z *= Math.pow(0.82, 1 / PHYSICS_SUBSTEPS)
+              d.angVel.multiplyScalar(Math.pow(0.84, 1 / PHYSICS_SUBSTEPS))
+            }
+            if (d.pos.x > WALL_X) {
+              d.pos.x = WALL_X
+              d.vel.x = -Math.abs(d.vel.x) * 0.78
+            } else if (d.pos.x < -WALL_X) {
+              d.pos.x = -WALL_X
+              d.vel.x = Math.abs(d.vel.x) * 0.78
+            }
+            if (d.pos.z > WALL_Z) {
+              d.pos.z = WALL_Z
+              d.vel.z = -Math.abs(d.vel.z) * 0.78
+            } else if (d.pos.z < -WALL_Z) {
+              d.pos.z = -WALL_Z
+              d.vel.z = Math.abs(d.vel.z) * 0.78
+            }
+
+            const rotStep = new THREE.Quaternion().setFromEuler(
+              new THREE.Euler(d.angVel.x * subDt, d.angVel.y * subDt, d.angVel.z * subDt)
+            )
+            d.wrapper.quaternion.premultiply(rotStep)
           }
 
-          const rotStep = new THREE.Quaternion().setFromEuler(
-            new THREE.Euler(d.angVel.x * dt, d.angVel.y * dt, d.angVel.z * dt)
-          )
-          d.wrapper.quaternion.premultiply(rotStep)
+          resolveDieCollisions(this.activeDice, {
+            applyImpulse: true,
+            floorY: FLOOR_Y,
+            wallX: WALL_X,
+            wallZ: WALL_Z,
+          })
         }
+      }
 
-        if (smoothSettle > 0) {
+      if (smoothSettle > 0) {
+        for (const d of this.activeDice) {
           d.pos.lerp(d.targetPos, Math.min(1, smoothSettle * 0.32 + dt * 5.5))
           d.wrapper.quaternion.slerp(d.targetQuat, Math.min(1, smoothSettle * 0.36 + dt * 6.5))
         }
+        resolveDieCollisions(this.activeDice, {
+          applyImpulse: false,
+          floorY: FLOOR_Y,
+          wallX: WALL_X,
+          wallZ: WALL_Z,
+        })
+      }
 
+      for (const d of this.activeDice) {
         d.wrapper.position.copy(d.pos)
       }
 
@@ -438,12 +538,18 @@ export class Dice3DRenderer {
     }
     this.assetCache.clear()
     for (const mat of this.materialCache.values()) {
-      mat.map?.dispose()
       mat.dispose()
     }
     this.materialCache.clear()
-    this.normalMap?.dispose()
-    this.normalMap = null
+    for (const set of Object.values(this.pbrSets)) {
+      if (!set) continue
+      set.albedo.dispose()
+      set.orm.dispose()
+      set.normal.dispose()
+    }
+    this.pbrSets = {}
+    this.envTex?.dispose()
+    this.envTex = null
     this.renderer?.dispose()
   }
 }

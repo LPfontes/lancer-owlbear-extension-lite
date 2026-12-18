@@ -25,6 +25,7 @@ export interface StoredPilotCombatState {
   corePowerReady: boolean
   cover?: CoverLevel
   weaponStates?: Record<string, WeaponCombatState>
+  limitedUses?: Record<string, number>
   destroyedSystems?: string[]
   conditions: string[]
   economy: ExtendedTurnEconomy
@@ -56,6 +57,7 @@ export interface StoredNpcCombatState {
   cover?: CoverLevel
   conditions: string[]
   recharged: Record<string, boolean>
+  limitedUses?: Record<string, number>
   pendingChecks?: PendingCheck[]
   meltdown?: ReactorMeltdownState | null
 }

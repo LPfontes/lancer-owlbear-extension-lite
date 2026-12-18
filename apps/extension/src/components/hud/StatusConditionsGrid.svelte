@@ -379,7 +379,7 @@
   }
 
   .status-label {
-    font-size: 9px;
+    font-size: 8px;
     font-weight: 700;
     letter-spacing: 0.04em;
     text-transform: uppercase;

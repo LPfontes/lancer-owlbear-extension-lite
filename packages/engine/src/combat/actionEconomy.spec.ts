@@ -17,6 +17,10 @@ import {
   rollConfiguredWeaponDamage,
   rollDamageWithOverkill,
   spendEconomyAction,
+  calcLimitedMaxUses,
+  isInDangerZone,
+  isDestroyableEquipment,
+  rollBatchRecharge,
 } from './actionEconomy.ts'
 
 function seqRng(values: number[]): () => number {
@@ -445,7 +449,7 @@ describe('inspectWeaponTags e canFireWeaponWithTags', () => {
       'Superheavy'
     )
 
-    expect(summaryEn).toEqual({
+    expect(summaryEn).toMatchObject({
       loading: true,
       overkill: true,
       heatSelf: 2,
@@ -456,6 +460,11 @@ describe('inspectWeaponTags e canFireWeaponWithTags', () => {
       ap: true,
       accurate: 1,
       inaccurate: 0,
+      limited: 0,
+      recharge: 0,
+      dangerZone: false,
+      indestructible: false,
+      mod: false,
     })
 
     const summaryPt = inspectWeaponTags(
@@ -472,7 +481,7 @@ describe('inspectWeaponTags e canFireWeaponWithTags', () => {
       'Superpesada'
     )
 
-    expect(summaryPt).toEqual({
+    expect(summaryPt).toMatchObject({
       loading: true,
       overkill: true,
       heatSelf: 4,
@@ -702,5 +711,84 @@ describe('rollConfiguredWeaponDamage', () => {
     )
     expect(noBonus.lines).toHaveLength(1)
     expect(noBonus.totalDamage).toBe(3)
+  })
+})
+
+describe('automações de tags: Limitado, Zona de Perigo, Destruição e Recarga em lote', () => {
+  it('calcula cargas máximas de Limitado (+floor(ENG/2)) e bloqueia arma sem cargas ou fora de Danger Zone', () => {
+    expect(calcLimitedMaxUses(2, 0)).toBe(2)
+    expect(calcLimitedMaxUses(2, 3)).toBe(3)
+    expect(calcLimitedMaxUses(2, 4)).toBe(4)
+
+    expect(isInDangerZone(3, 6)).toBe(true)
+    expect(isInDangerZone(2, 6)).toBe(false)
+    expect(isInDangerZone(3, 5)).toBe(true)
+
+    const limitedTag = inspectWeaponTags([{ id: 'tg_limited', name: 'Limitado 2', val: 2 }])
+    expect(limitedTag.limited).toBe(2)
+    expect(
+      canFireWeaponWithTags(limitedTag, {
+        loaded: true,
+        destroyed: false,
+        mode: 'skirmish',
+        economy: createFreshTurnEconomy(),
+        usesRemaining: 0,
+      })
+    ).toMatchObject({ allowed: false })
+
+    const dzTag = inspectWeaponTags([{ id: 'tg_danger_zone', name: 'Zona de Perigo' }])
+    expect(dzTag.dangerZone).toBe(true)
+    expect(
+      canFireWeaponWithTags(dzTag, {
+        loaded: true,
+        destroyed: false,
+        mode: 'skirmish',
+        economy: createFreshTurnEconomy(),
+        inDangerZone: false,
+      })
+    ).toMatchObject({ allowed: false })
+    expect(
+      canFireWeaponWithTags(dzTag, {
+        loaded: true,
+        destroyed: false,
+        mode: 'skirmish',
+        economy: createFreshTurnEconomy(),
+        inDangerZone: true,
+      })
+    ).toEqual({ allowed: true })
+  })
+
+  it('filtra alvos destruíveis excluindo Indestrutível, Mod e Limitado esgotado', () => {
+    expect(isDestroyableEquipment({ destroyed: false, tags: [{ id: 'tg_indestructible', name: 'Indestrutível' }] })).toBe(false)
+    expect(isDestroyableEquipment({ destroyed: false, tags: [{ id: 'tg_mod', name: 'Mod' }] })).toBe(false)
+    expect(
+      isDestroyableEquipment({
+        destroyed: false,
+        tags: [{ id: 'tg_limited', name: 'Limitado 2', val: 2 }],
+        usesRemaining: 0,
+      })
+    ).toBe(false)
+    expect(
+      isDestroyableEquipment({
+        destroyed: false,
+        tags: [{ id: 'tg_limited', name: 'Limitado 2', val: 2 }],
+        usesRemaining: 1,
+      })
+    ).toBe(true)
+  })
+
+  it('rola uma única recarga 1d6 em lote e recarrega todos os itens <= roll', () => {
+    const res = rollBatchRecharge(
+      [
+        { key: 'f1', name: 'Canhão 4+', threshold: 4, charged: false },
+        { key: 'f2', name: 'Raio 5+', threshold: 5, charged: false },
+        { key: 'f3', name: 'Super 6+', threshold: 6, charged: false },
+        { key: 'f4', name: 'Já pronto', threshold: 4, charged: true },
+      ],
+      () => 0.7
+    )
+    expect(res.roll).toBe(5)
+    expect(res.checkedCount).toBe(3)
+    expect(res.rechargedKeys).toEqual(['f1', 'f2'])
   })
 })

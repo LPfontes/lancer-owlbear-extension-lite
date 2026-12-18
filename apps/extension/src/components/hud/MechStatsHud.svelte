@@ -1160,12 +1160,12 @@
 
   .slanted-bar-fill {
     height: 100%;
-    background: var(--success);
+    background: linear-gradient(90deg, #4d7c0f, #65a30d);
     transition: width 0.15s ease;
   }
 
   .slanted-bar-fill.heat-fill {
-    background: var(--warning);
+    background: linear-gradient(90deg, #b91c1c, #ef4444);
   }
 
   .bar-text-overlay {
