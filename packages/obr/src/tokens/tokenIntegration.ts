@@ -761,7 +761,7 @@ export async function registerObrContextMenus(callbacks: ContextMenuCallbacks): 
     icons: [
       {
         icon: compconIconUrl,
-        label: 'Vincular ao Combat Tracker',
+        label: 'Add ao Combate',
         filter: {
           roles: ['GM'],
           min: 1,

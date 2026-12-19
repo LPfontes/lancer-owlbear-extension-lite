@@ -291,7 +291,7 @@
   <main class="combatant-list">
     {#if activeCombatants.length === 0}
       <div class="empty-box">
-        Nenhum combatente no tracker. O GM pode adicionar unidades aqui ou clicar com o botão direito em qualquer token no mapa → <strong>Vincular ao Combat Tracker</strong>.
+        Nenhum combatente no tracker. O GM pode adicionar unidades aqui ou clicar com o botão direito em qualquer token no mapa → <strong>Add ao Combate</strong>.
       </div>
     {:else}
       {#each activeCombatants as c (c.id)}
@@ -504,10 +504,9 @@
   }
 
   .side-tag {
-    font-size: 9px;
+    font-size: 10px;
     font-weight: 700;
-    padding: 1px 4px;
-    border: 1px solid var(--panel-border);
+    padding: 2px 4px;
     color: var(--subtle);
   }
 

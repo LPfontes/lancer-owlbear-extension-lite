@@ -56,6 +56,7 @@ export interface StoredNpcCombatState {
   stress: number
   cover?: CoverLevel
   conditions: string[]
+  economy?: ExtendedTurnEconomy
   recharged: Record<string, boolean>
   limitedUses?: Record<string, number>
   pendingChecks?: PendingCheck[]

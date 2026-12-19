@@ -1,20 +1,27 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import {
+    OVERCHARGE_COSTS,
+    activateOverchargeInEconomy,
     addConditionLabel,
+    applyHeatWithRules,
+    createFreshTurnEconomy,
+    createTurnEconomyForNextTurn,
     evaluateStatusEffects,
     hydrateNpcSheet,
     inspectEquipmentTags,
     isInDangerZone,
-    removeConditionByCanonical,
+    normalizeTurnEconomy,
     resolveBurnEndTurn,
-    rollBatchRecharge,
     rollDamageExpression,
     rollLancerD20,
+    rollStressCheck,
+    rollStructureCheck,
     type ActiveNpcFeatureView,
     type ActiveNpcSheet,
     type CombatVitalState,
     type DamageResolutionResult,
+    type ExtendedTurnEconomy,
     type PendingCheck,
     type PendingCheckKind,
     type PendingResolutionEffect,
@@ -33,8 +40,9 @@
     type StoredNpcRecord,
   } from '../../lib/storage/localDb.ts'
   import { publishCombatChatRoll } from '../../lib/obr/runtime.ts'
-  import { buildD20VisualDice } from '../../lib/dice3d/dice3dStore.ts'
-  import { formatDamageListPt, formatRangeListPt } from '../../lib/lancerTerms.ts'
+  import { buildD20VisualDice, buildDamageVisualDice } from '../../lib/dice3d/dice3dStore.ts'
+  import { formatDamageListPt, formatRangeListPt, localizeSystemType } from '../../lib/lancerTerms.ts'
+  import { getDamageIcon, getRangeIcon } from '../../lib/lancerIcons.ts'
   import MechStatsHud from '../hud/MechStatsHud.svelte'
   import StatusConditionsGrid from '../hud/StatusConditionsGrid.svelte'
   import PendingCheckBanner from '../hud/PendingCheckBanner.svelte'
@@ -55,10 +63,57 @@
   let storedRecord = $state.raw<StoredNpcRecord | null>(null)
   let rawNpc = $state.raw<Record<string, unknown> | null>(null)
   let npc = $state<ActiveNpcSheet | null>(null)
-  let activeTab = $state<'features' | 'conditions'>('features')
-  let accDiff = $state(0)
+  type NpcSectionKey = 'weapons' | 'systems' | 'traits' | 'conditions' | 'checks'
+  let openSections = $state<Record<NpcSectionKey, boolean>>({
+    weapons: true,
+    systems: true,
+    traits: false,
+    conditions: false,
+    checks: false,
+  })
+  let expandedDescriptions = $state<Record<string, boolean>>({})
   let notice = $state('')
   let burnPromptOpen = $state(false)
+
+  function toggleSection(key: NpcSectionKey) {
+    openSections = { ...openSections, [key]: !openSections[key] }
+  }
+
+  function toggleDesc(key: string) {
+    expandedDescriptions = { ...expandedDescriptions, [key]: !expandedDescriptions[key] }
+  }
+
+  interface IndexedNpcFeature {
+    feature: ActiveNpcFeatureView
+    index: number
+  }
+
+  function classifyNpcFeature(f: ActiveNpcFeatureView): 'weapon' | 'system' | 'trait' {
+    const t = String(f.type || '').trim().toLowerCase()
+    if (t === 'weapon') return 'weapon'
+    if (t === 'system' || t === 'tech' || t === 'reaction') return 'system'
+    if (t === 'trait') return 'trait'
+    if ((f.damage && f.damage.length > 0) || f.attackBonus !== undefined) return 'weapon'
+    return 'trait'
+  }
+
+  let npcWeapons = $derived<IndexedNpcFeature[]>(
+    (npc?.features ?? [])
+      .map((feature, index) => ({ feature, index }))
+      .filter(({ feature }) => classifyNpcFeature(feature) === 'weapon')
+  )
+  let npcSystems = $derived<IndexedNpcFeature[]>(
+    (npc?.features ?? [])
+      .map((feature, index) => ({ feature, index }))
+      .filter(({ feature }) => classifyNpcFeature(feature) === 'system')
+  )
+  let npcTraits = $derived<IndexedNpcFeature[]>(
+    (npc?.features ?? [])
+      .map((feature, index) => ({ feature, index }))
+      .filter(({ feature }) => classifyNpcFeature(feature) === 'trait')
+  )
+
+  let quickSlotUsed = $state<[boolean, boolean]>([false, false])
 
   let combat = $state<StoredNpcCombatState>({
     tier: 1,
@@ -70,11 +125,19 @@
     stress: 1,
     cover: 'none',
     conditions: [],
+    economy: createFreshTurnEconomy(),
     recharged: {},
     limitedUses: {},
     pendingChecks: [],
     meltdown: null,
   })
+
+  function syncEconomy(next: Required<ExtendedTurnEconomy>) {
+    combat.economy = next
+    quickSlotUsed = [next.quickSlots[0], next.quickSlots[1]]
+  }
+
+  let normalizedEconomy = $derived(normalizeTurnEconomy(combat.economy ?? createFreshTurnEconomy()))
 
   let statusEval = $derived(evaluateStatusEffects(combat.conditions))
   let evasionInfo = $derived(
@@ -178,14 +241,18 @@
 
         if (local?.combatState) {
           const parsed = JSON.parse(JSON.stringify(local.combatState)) as StoredNpcCombatState
+          const normEcon = normalizeTurnEconomy(parsed.economy ?? createFreshTurnEconomy())
           combat = {
             ...parsed,
             cover: parsed.cover ?? 'none',
+            economy: normEcon,
             limitedUses: parsed.limitedUses ?? {},
             pendingChecks: parsed.pendingChecks ?? [],
             meltdown: parsed.meltdown ?? null,
           }
+          quickSlotUsed = [normEcon.quickSlots[0], normEcon.quickSlots[1]]
         } else {
+          const freshEcon = normalizeTurnEconomy(createFreshTurnEconomy())
           combat = {
             tier: hydrated.tier,
             hp: hydrated.vitals.hp,
@@ -196,11 +263,13 @@
             stress: hydrated.vitals.stress,
             cover: 'none',
             conditions: [...hydrated.statuses],
+            economy: freshEcon,
             recharged: {},
             limitedUses: {},
             pendingChecks: [],
             meltdown: null,
           }
+          quickSlotUsed = [freshEcon.quickSlots[0], freshEcon.quickSlots[1]]
         }
         lastSavedHash = JSON.stringify(combat)
       } catch (err) {
@@ -354,11 +423,10 @@
       return
     }
     const auto = statusEval.autoDifficulty('check')
-    const net = accDiff - auto.difficulty
     const res = rollLancerD20({
       modifier: mod,
-      accuracy: net > 0 ? net : 0,
-      difficulty: net < 0 ? Math.abs(net) : 0,
+      accuracy: 0,
+      difficulty: auto.difficulty,
     })
     const autoNote = auto.reasons.length > 0 ? ` [${auto.reasons.join(', ')}]` : ''
     const detail = `${formatD20Detail(res)}${autoNote}`
@@ -379,7 +447,7 @@
     if (!npc) return
     const rollKind = f.type === 'Tech' ? 'tech' : f.range?.every((r) => /threat|amea/i.test(r.type)) ? 'melee' : 'ranged'
     const auto = statusEval.autoDifficulty(rollKind)
-    const totalAcc = accDiff + (f.accuracy ?? 0) - auto.difficulty
+    const totalAcc = (f.accuracy ?? 0) - auto.difficulty
     const res = rollLancerD20({
       modifier: f.attackBonus ?? npc.tier,
       accuracy: totalAcc > 0 ? totalAcc : 0,
@@ -490,49 +558,6 @@
     notice = `${f.name}: ${nextVal ? 'Recarregada / Pronta' : 'Gasta'}.`
   }
 
-  async function rollAllRecharges() {
-    if (!npc) return
-    const candidates = npc.features
-      .map((f, idx) => ({
-        key: featureKey(f, idx),
-        id: f.id,
-        name: f.name,
-        threshold: getFeatureRechargeThreshold(f),
-        charged: isFeatureCharged(f, idx),
-        destroyed: f.destroyed,
-      }))
-      .filter((c) => c.threshold > 0 && !c.charged && !c.destroyed)
-
-    if (candidates.length === 0) {
-      notice = 'Nenhuma habilidade com Recarga X+ está gasta.'
-      return
-    }
-
-    const res = rollBatchRecharge(candidates)
-    const nextMap = { ...combat.recharged }
-    for (const c of candidates) {
-      if (res.rechargedKeys.includes(c.key)) {
-        nextMap[c.key] = true
-        nextMap[c.id] = true
-      }
-    }
-    combat.recharged = nextMap
-    scheduleSave()
-
-    const itemNotes = res.items
-      .map((i) => `${i.name} (${i.threshold}+): ${i.recharged ? 'RECARREGADA' : 'Falhou'}`)
-      .join(' · ')
-    notice = `Recarga 1d6 = ${res.roll} (${res.rechargedKeys.length}/${res.checkedCount} recarregada(s))`
-    await publishCombatChatRoll({
-      category: 'system',
-      title: `Recarga de Turno (${npc.name})`,
-      detail: `1d6 = ${res.roll} · ${itemNotes}`,
-      rollTotal: res.roll,
-      actorName: npc.name,
-      visualDice: [{ sides: 6, value: res.roll, role: 'check' }],
-    })
-  }
-
   async function rollRecharge(featKey: string, featId: string, featName: string, threshold = 5) {
     if (!npc) return
     const r = rollDamageExpression('1d6')
@@ -556,20 +581,6 @@
     if (readOnly) return
     combat.conditions = next
     scheduleSave()
-  }
-
-  async function stabilizeNpc() {
-    if (readOnly || !npc) return
-    combat.heat = 0
-    combat.conditions = removeConditionByCanonical(combat.conditions, 'exposed')
-    scheduleSave()
-    notice = 'Estabilizar NPC: Calor zerado e Exposto removido.'
-    await publishCombatChatRoll({
-      category: 'system',
-      title: `Estabilizar NPC (${npc.name})`,
-      detail: 'Recarrega armas Loading, zera Calor e remove Exposto.',
-      actorName: npc.name,
-    })
   }
 
   async function handleResolvePendingCheck(
@@ -608,8 +619,110 @@
     scheduleSave()
   }
 
+  function toggleFullAction() {
+    if (readOnly) return
+    const current = normalizeTurnEconomy(combat.economy ?? createFreshTurnEconomy())
+    const canUseFull = !current.fullUsed && current.quickRemaining >= 2
+    syncEconomy({
+      ...current,
+      fullUsed: canUseFull,
+      quickRemaining: canUseFull ? 0 : 2,
+      quickSlots: canUseFull ? [true, true] : [false, false],
+      protocolUsed: canUseFull ? true : current.protocolUsed,
+    })
+    scheduleSave()
+  }
+
+  function toggleQuickSlot(slot: 1 | 2) {
+    if (readOnly) return
+    const current = normalizeTurnEconomy(combat.economy ?? createFreshTurnEconomy())
+    const idx = slot - 1
+    const nextSlots: [boolean, boolean] = [quickSlotUsed[0], quickSlotUsed[1]]
+    nextSlots[idx] = !nextSlots[idx]
+    const remaining = (nextSlots[0] ? 0 : 1) + (nextSlots[1] ? 0 : 1)
+    syncEconomy({
+      ...current,
+      quickSlots: nextSlots,
+      quickRemaining: remaining,
+      fullUsed: remaining === 0,
+      protocolUsed: nextSlots[0] || nextSlots[1] ? true : current.protocolUsed,
+    })
+    scheduleSave()
+  }
+
+  async function handleNpcOvercharge() {
+    if (readOnly || !npc) return
+    const cur = normalizeTurnEconomy(combat.economy ?? createFreshTurnEconomy())
+    if (cur.overchargeUsed) {
+      syncEconomy({ ...cur, overchargeUsed: false, inOvercharge: false })
+      scheduleSave()
+      return
+    }
+    const step = Math.min(cur.overchargeStep, OVERCHARGE_COSTS.length - 1)
+    const costExpr = OVERCHARGE_COSTS[step]
+    const dmg = rollDamageExpression(costExpr)
+    const heatRes = applyHeatWithRules(currentNpcVitals(), dmg.total, { isNpc: true })
+    combat.heat = heatRes.next.heat
+    combat.stress = heatRes.next.stress
+    if (heatRes.applyExposed) {
+      combat.conditions = addConditionLabel(combat.conditions, 'Exposto')
+    }
+    if (heatRes.pendingChecks.length > 0) {
+      combat.pendingChecks = [...(combat.pendingChecks ?? []), ...heatRes.pendingChecks]
+    }
+    syncEconomy(activateOverchargeInEconomy(cur))
+    scheduleSave()
+    const stressNote =
+      heatRes.preview.stressLost > 0
+        ? ` · ESTRESSE -${heatRes.preview.stressLost}!`
+        : heatRes.applyExposed
+          ? ' · EXPOSTO!'
+          : ''
+    notice = `Sobrecarga (${costExpr}): +${dmg.total} Calor${stressNote}`
+    await publishCombatChatRoll({
+      category: 'heat',
+      title: `Sobrecarga (${costExpr}) — ${npc.name}`,
+      detail: `+${dmg.total} Calor · CAL ${combat.heat}/${npc.vitals.heatcap}${stressNote}`,
+      rollTotal: dmg.total,
+      actorName: npc.name,
+      visualDice:
+        dmg.rolls.length > 0
+          ? buildDamageVisualDice([{ formula: costExpr, rolls: dmg.rolls, keptRolls: dmg.keptRolls }], 'heat')
+          : undefined,
+    })
+  }
+
+  async function triggerNpcStructureCheck() {
+    if (!npc) return
+    const res = rollStructureCheck(combat.structure, npc.vitals.maxStructure)
+    await publishCombatChatRoll({
+      category: 'structure',
+      title: `Teste de Estrutura (${npc.name}): ${res.title}`,
+      detail: `Dados [${res.rolls.join(', ')}] (menor ${res.lowest}) — ${res.detail}`,
+      rollTotal: res.lowest,
+      actorName: npc.name,
+      visualDice: res.rolls.map((v) => ({ sides: 6 as const, value: v, role: 'heat' as const })),
+    })
+    notice = `Estrutura: ${res.title}`
+  }
+
+  async function triggerNpcStressCheck() {
+    if (!npc) return
+    const res = rollStressCheck(combat.stress, npc.vitals.maxStress)
+    await publishCombatChatRoll({
+      category: 'heat',
+      title: `Teste de Estresse (${npc.name}): ${res.title}`,
+      detail: `Dados [${res.rolls.join(', ')}] (menor ${res.lowest}) — ${res.detail}`,
+      rollTotal: res.lowest,
+      actorName: npc.name,
+      visualDice: res.rolls.map((v) => ({ sides: 6 as const, value: v, role: 'heat' as const })),
+    })
+    notice = `Estresse: ${res.title}`
+  }
+
   async function finalizeNpcEndTurn() {
     if (readOnly || !npc) return
+    syncEconomy(createTurnEconomyForNextTurn(combat.economy ?? createFreshTurnEconomy()))
     let meltdownMsg = ''
     if (combat.meltdown) {
       const nextTurns = combat.meltdown.turnsRemaining - 1
@@ -692,6 +805,10 @@
     </div>
   {:else}
     <div class="npc-scroll">
+      {#if readOnly}
+        <div class="readonly-banner">Modo somente leitura</div>
+      {/if}
+
       <div class="npc-top-strip">
         <div class="tier-switch">
           <span class="lbl">TIER</span>
@@ -707,17 +824,11 @@
             </button>
           {/each}
           <span class="type-pill">{npc.npcType.toUpperCase()}</span>
-          {#if inDangerZone}
-            <span class="dz-pill mono">ZONA DE PERIGO</span>
-          {/if}
         </div>
 
-        <div class="acc-control">
-          <span class="lbl">P/Dif</span>
-          <button type="button" class="btn btn-xs mono" onclick={() => (accDiff = Math.max(-6, accDiff - 1))}>-</button>
-          <span class="mono">{accDiff > 0 ? `+${accDiff}` : accDiff}</span>
-          <button type="button" class="btn btn-xs mono" onclick={() => (accDiff = Math.min(6, accDiff + 1))}>+</button>
-        </div>
+        {#if inDangerZone}
+          <span class="dz-pill mono">ZONA DE PERIGO</span>
+        {/if}
       </div>
 
       <MechStatsHud
@@ -758,150 +869,637 @@
         onApplyDamage={(next, summary, res) => void handleApplyDamage(next, summary, res)}
       />
 
-      {#if notice}
-        <div class="notice-strip">{notice}</div>
-      {/if}
-
-      <div class="subtabs">
-        <button
-          type="button"
-          class="subtab"
-          class:active={activeTab === 'features'}
-          onclick={() => (activeTab = 'features')}
-        >
-          Traços, Armas e Sistemas ({npc.features.length})
-        </button>
-        <button
-          type="button"
-          class="subtab"
-          class:active={activeTab === 'conditions'}
-          onclick={() => (activeTab = 'conditions')}
-        >
-          Condições ({combat.conditions.length})
-        </button>
-      </div>
-
-      {#if activeTab === 'features'}
-        <div class="feat-list">
-          {#each npc.features as f, i (`${f.id}_${i}`)}
-            {@const fKey = featureKey(f, i)}
-            {@const rechargeReq = getFeatureRechargeThreshold(f)}
-            {@const charged = isFeatureCharged(f, i)}
-            {@const fLim = getFeatureLimitedState(f, i)}
-            <article class="feat-card">
-              <div class="feat-head">
-                <div>
-                  <div class="feat-name">
-                    {f.name}
-                    {#if rechargeReq > 0}
-                      <button
-                        type="button"
-                        class="recharge-ind-btn mono"
-                        class:is-spent={!charged}
-                        disabled={readOnly}
-                        title={charged ? `Recarga ${rechargeReq}+ pronta (clique para marcar como gasta)` : `Gasta · Recarga ${rechargeReq}+ (clique para forçar recarga)`}
-                        onclick={() => toggleFeatureCharged(f, i)}
-                      >
-                        <svg viewBox="0 0 24 24" class="recharge-ind-svg" aria-hidden="true">
-                          <path d="M17.65,6.35C16.2,4.9 14.21,4 12,4A8,8 0 0,0 4,12A8,8 0 0,0 12,20C15.73,20 18.84,17.45 19.73,14H17.65C16.83,16.33 14.61,18 12,18A6,6 0 0,1 6,12A6,6 0 0,1 12,6C13.66,6 15.14,6.69 16.22,7.78L13,11H20V4L17.65,6.35Z" />
-                        </svg>
-                        <span>{charged ? `PRONTO (${rechargeReq}+)` : `RECARGAR ${rechargeReq}+`}</span>
-                      </button>
-                    {/if}
-                  </div>
-                  <div class="feat-meta mono">
-                    {f.type}
-                    {#if f.attackBonus !== undefined} · ATQ +{f.attackBonus}{/if}
-                    {#if formatNpcDamage(f)} · DANO {formatNpcDamage(f)}{/if}
-                    {#if formatNpcRange(f)} · {formatNpcRange(f)}{/if}
-                  </div>
-                </div>
-                <div class="feat-actions">
-                  {#if fLim}
-                    <div class="hex-uses-bar" title={`Usos disponíveis: ${fLim.remaining}/${fLim.max}`}>
-                      {#each Array.from({ length: fLim.max }, (_, idx) => idx + 1) as n (n)}
-                        {@const filled = n <= fLim.remaining}
-                        <button
-                          type="button"
-                          class="hex-pip-btn"
-                          class:is-filled={filled}
-                          disabled={readOnly}
-                          aria-label={`Definir ${n} usos de ${f.name}`}
-                          onclick={() => setFeatureLimitedUses(f, i, fLim.max, n)}
-                        >
-                          <svg viewBox="0 0 24 24" class="hex-svg" aria-hidden="true">
-                            {#if filled}
-                              <path d="M21 16.5C21 16.88 20.79 17.21 20.47 17.38L12.57 21.82C12.41 21.94 12.21 22 12 22S11.59 21.94 11.43 21.82L3.53 17.38C3.21 17.21 3 16.88 3 16.5V7.5C3 7.12 3.21 6.79 3.53 6.62L11.43 2.18C11.59 2.06 11.79 2 12 2S12.41 2.06 12.57 2.18L20.47 6.62C20.79 6.79 21 7.12 21 7.5V16.5Z" />
-                            {:else}
-                              <path d="M21 16.5C21 16.88 20.79 17.21 20.47 17.38L12.57 21.82C12.41 21.94 12.21 22 12 22S11.59 21.94 11.43 21.82L3.53 17.38C3.21 17.21 3 16.88 3 16.5V7.5C3 7.12 3.21 6.79 3.53 6.62L11.43 2.18C11.59 2.06 11.79 2 12 2S12.41 2.06 12.57 2.18L20.47 6.62C20.79 6.79 21 7.12 21 7.5V16.5M12 4.15L5 8.09V15.91L12 19.85L19 15.91V8.09L12 4.15Z" />
-                            {/if}
-                          </svg>
-                        </button>
-                      {/each}
-                      {#if !readOnly}
-                        <button
-                          type="button"
-                          class="hex-reset-btn"
-                          disabled={fLim.remaining >= fLim.max}
-                          title="Restaurar usos"
-                          aria-label={`Restaurar usos de ${f.name}`}
-                          onclick={() => resetFeatureLimitedUses(f, i, fLim.max)}
-                        >
-                          <svg viewBox="0 0 24 24" class="hex-reset-svg" aria-hidden="true">
-                            <path d="M17.65,6.35C16.2,4.9 14.21,4 12,4A8,8 0 0,0 4,12A8,8 0 0,0 12,20C15.73,20 18.84,17.45 19.73,14H17.65C16.83,16.33 14.61,18 12,18A6,6 0 0,1 6,12A6,6 0 0,1 12,6C13.66,6 15.14,6.69 16.22,7.78L13,11H20V4L17.65,6.35Z" />
-                          </svg>
-                        </button>
-                      {/if}
-                    </div>
-                  {/if}
-                  {#if f.attackBonus !== undefined || f.type === 'Weapon' || f.type === 'Tech'}
-                    <button type="button" class="btn btn-primary btn-xs" onclick={() => void rollNpcAttack(f)}>
-                      Rolar
-                    </button>
-                  {/if}
-                  <button
-                    type="button"
-                    class="btn btn-xs"
-                    onclick={() => void rollRecharge(fKey, f.id, f.name, rechargeReq || 5)}
-                    title={`Rolar 1d6 para recarga (${rechargeReq || 5}+)`}
-                  >
-                    Recarga {rechargeReq > 0 ? `${rechargeReq}+` : ''}
-                  </button>
-                  <button
-                    type="button"
-                    class="btn btn-xs"
-                    onclick={() =>
-                      void publishCombatChatRoll({
-                        category: 'system',
-                        title: f.name,
-                        detail: f.effect || 'Habilidade de NPC ativada.',
-                        actorName: npc?.name,
-                      })}
-                  >
-                    Chat
-                  </button>
-                </div>
-              </div>
-              {#if f.tags && f.tags.length > 0}
-                <div class="feat-tags">
-                  {#each f.tags as tag, tIdx (tIdx)}
-                    <TagChip {tag} />
-                  {/each}
-                </div>
-              {/if}
-              {#if f.effect}
-                <div class="feat-desc">{f.effect}</div>
-              {/if}
-            </article>
+      {#if statusEval.activeSummaryBadges.length > 0 || normalizedEconomy.inOvercharge}
+        <div class="active-rules-strip">
+          {#each statusEval.activeSummaryBadges as b (b.id)}
+            <span class="rule-badge tone-{b.tone}">{b.label}</span>
           {/each}
+          {#if normalizedEconomy.inOvercharge}
+            <span class="rule-badge tone-overcharge">Sobrecarga Ativa: 1 Rápida Grátis</span>
+          {/if}
         </div>
-      {:else}
-        <StatusConditionsGrid
-          conditions={combat.conditions}
-          {readOnly}
-          onChange={handleConditionsChange}
-        />
       {/if}
+
+      <section class="actions-strip">
+        <div class="actions-header">
+          <span class="actions-overline">AÇÕES</span>
+        </div>
+
+        <div class="action-tiles-row">
+          <!-- Protocolo -->
+          <button
+            type="button"
+            class="action-tile tile-protocol"
+            class:spent={normalizedEconomy.protocolUsed}
+            disabled={readOnly}
+            aria-label="Protocolo"
+            title="Protocolo"
+            onclick={() => {
+              syncEconomy({
+                ...normalizedEconomy,
+                protocolUsed: !normalizedEconomy.protocolUsed,
+              })
+              scheduleSave()
+            }}
+          >
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="-11.5 780.5 24 24" class="tile-svg">
+              <path
+                d="M0.5,782.5c2.88,0,5.54,1.37,7.4,3.47l1.48-2.06v6.37l-5.55-2.22l2.21-0.74c-1.46-1.55-3.47-2.59-5.54-2.59 c-3.98,0-7.77,3.8-7.77,7.78h-2.22C-9.49,787.18-4.83,782.5,0.5,782.5L0.5,782.5z M0.5,790.28L0.5,790.28L0.5,790.28 c1.23,0,2.22,1,2.22,2.22l0,0l0,0l0,0c0,1.23-0.99,2.22-2.22,2.22l0,0l0,0l0,0c-1.23,0-2.22-1-2.22-2.22l0,0l0,0l0,0 C-1.72,791.27-0.73,790.28,0.5,790.28L0.5,790.28L0.5,790.28z M10.49,792.5L10.49,792.5c0,5.33-4.67,10-9.99,10 c-2.88,0-5.55-1.37-7.41-3.46l-1.48,2.05v-6.37l5.55,2.22l-2.21,0.74c1.46,1.55,3.47,2.59,5.55,2.59c3.98,0,7.77-3.79,7.77-7.77v0 H10.49z"
+              />
+            </svg>
+          </button>
+
+          <!-- Completa -->
+          <button
+            type="button"
+            class="action-tile tile-full"
+            class:spent={normalizedEconomy.fullUsed || normalizedEconomy.quickRemaining < 2}
+            disabled={readOnly}
+            aria-label="Ação Completa"
+            title="Ação Completa"
+            onclick={toggleFullAction}
+          >
+            <svg viewBox="0 0 24 24" class="tile-svg">
+              <path d="M12 2L21 7V17L12 22L3 17V7L12 2M12 4.3L5 8.2V15.8L12 19.7L19 15.8V8.2L12 4.3M12 6.5L17 9.4V14.6L12 17.5L7 14.6V9.4L12 6.5Z" />
+            </svg>
+          </button>
+
+          <span class="tile-swap" aria-hidden="true">⇄</span>
+
+          <!-- Rápida 1 -->
+          <button
+            type="button"
+            class="action-tile tile-quick"
+            class:spent={quickSlotUsed[0]}
+            disabled={readOnly}
+            aria-label="Ação Rápida 1"
+            title="Ação Rápida 1"
+            onclick={() => toggleQuickSlot(1)}
+          >
+            <svg viewBox="0 0 24 24" class="tile-svg">
+              <path d="M12 2L21 7V17L12 22L3 17V7L12 2M12 4.3L5 8.2V15.8L12 19.7L19 15.8V8.2L12 4.3M12 6.5L7 9.4V14.6L12 17.5V6.5Z" />
+            </svg>
+          </button>
+
+          <!-- Rápida 2 -->
+          <button
+            type="button"
+            class="action-tile tile-quick"
+            class:spent={quickSlotUsed[1]}
+            disabled={readOnly}
+            aria-label="Ação Rápida 2"
+            title="Ação Rápida 2"
+            onclick={() => toggleQuickSlot(2)}
+          >
+            <svg viewBox="0 0 24 24" class="tile-svg">
+              <path d="M12 2L21 7V17L12 22L3 17V7L12 2M12 4.3L5 8.2V15.8L12 19.7L19 15.8V8.2L12 4.3M12 6.5V17.5L17 14.6V9.4L12 6.5Z" />
+            </svg>
+          </button>
+
+          <!-- Mover -->
+          <button
+            type="button"
+            class="action-tile tile-move"
+            class:spent={normalizedEconomy.moveUsed}
+            disabled={readOnly}
+            aria-label="Mover"
+            title={`Movimento (Velocidade ${npc.combatStats.speed})`}
+            onclick={() => {
+              const nextMove = !normalizedEconomy.moveUsed
+              syncEconomy({
+                ...normalizedEconomy,
+                moveUsed: nextMove,
+                protocolUsed: nextMove ? true : normalizedEconomy.protocolUsed,
+              })
+              scheduleSave()
+            }}
+          >
+            <svg viewBox="0 0 24 24" class="tile-svg">
+              <path d="M12 2L21 7V17L12 22L3 17V7L12 2M12 4.3L5 8.2V15.8L12 19.7L19 15.8V8.2L12 4.3M11 8L16 12L11 16V13.5H8V10.5H11V8Z" />
+            </svg>
+          </button>
+
+          <!-- Sobrecarregar -->
+          <button
+            type="button"
+            class="action-tile tile-overcharge"
+            class:spent={normalizedEconomy.overchargeUsed}
+            disabled={readOnly}
+            aria-label="Sobrecarregar"
+            title={`Sobrecarregar (${OVERCHARGE_COSTS[Math.min(normalizedEconomy.overchargeStep, 3)]} Calor)`}
+            onclick={() => void handleNpcOvercharge()}
+          >
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="-11.5 780.5 24 24" class="tile-svg">
+              <path
+                d="M0.5,782.75l-2.7,4.64l-5.32-0.78l1.95,5.01l-3.93,3.67l5.13,1.6l0.42,5.36l4.45-3.01l4.45,3.01l0.42-5.36l5.13-1.6 l-3.93-3.67l1.95-5.01L3.2,787.4L0.5,782.75z M0.5,786.46l1.72,2.96l3.39-0.5l-1.24,3.2l2.5,2.34l-3.27,1.02l-0.26,3.42l-2.84-1.93 l-2.84,1.93l-0.26-3.42l-3.28-1.02l2.51-2.34l-1.25-3.2l3.39,0.5L0.5,786.46z M2.37,793.01L2.37,793.01c0-1.03-0.84-1.87-1.87-1.87 l0,0c-1.03,0-1.87,0.84-1.87,1.87l0,0c0,1.03,0.84,1.87,1.87,1.87l0,0C1.53,794.87,2.37,794.04,2.37,793.01L2.37,793.01z"
+              />
+            </svg>
+          </button>
+
+          <!-- Reação -->
+          <button
+            type="button"
+            class="action-tile tile-reaction"
+            class:spent={normalizedEconomy.reactionUsed}
+            disabled={readOnly}
+            aria-label="Reação"
+            title="Reação"
+            onclick={() => {
+              syncEconomy({
+                ...normalizedEconomy,
+                reactionUsed: !normalizedEconomy.reactionUsed,
+              })
+              scheduleSave()
+            }}
+          >
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="-11.5 780.5 24 24" class="tile-svg">
+              <path
+                d="M1.38,785.95l-0.01,3.98c1.09,0.12,2.16,0.45,3.22,0.97l1.3-1.95l1.45,0.97l-1.25,1.87c0.79,0.53,1.57,1.15,2.35,1.87 l1.28-0.64l0.78,1.56l-2.31,1.15l-0.45-0.44c-1.15-1.15-2.27-2-3.38-2.61c0.31,0.6,0.5,1.27,0.5,1.99c0,2.4-1.96,4.37-4.37,4.37 s-4.37-1.97-4.37-4.37c0-0.72,0.19-1.39,0.5-1.99c-1.1,0.6-2.23,1.46-3.38,2.61l-0.45,0.44l-2.31-1.15l0.78-1.56l1.28,0.64 c0.77-0.72,1.56-1.34,2.35-1.87l-1.25-1.87l1.45-0.97l1.3,1.95c1.06-0.53,2.14-0.86,3.22-0.97l0.01-3.98H1.38z M-1.25,794.68 c0,0.98,0.77,1.75,1.75,1.75s1.75-0.77,1.75-1.75c0-0.97-0.77-1.75-1.75-1.75S-1.25,793.71-1.25,794.68z"
+              />
+            </svg>
+          </button>
+        </div>
+      </section>
+
+      <div class="accordion-stack">
+        <!-- Seção: Armas -->
+        <section class="acc-section">
+          <button
+            type="button"
+            class="acc-toggle"
+            class:active={openSections.weapons}
+            aria-expanded={openSections.weapons}
+            onclick={() => toggleSection('weapons')}
+          >
+            <span>Armas ({npcWeapons.length})</span>
+            <span class="acc-chevron mono">{openSections.weapons ? '▾' : '▸'}</span>
+          </button>
+          {#if openSections.weapons}
+            <div class="acc-body">
+              {#if npcWeapons.length === 0}
+                <div class="empty-tab">Nenhuma arma equipada.</div>
+              {:else}
+                {#each npcWeapons as { feature: f, index: i } (`${f.id}_${i}`)}
+                  {@const fKey = featureKey(f, i)}
+                  {@const rechargeReq = getFeatureRechargeThreshold(f)}
+                  {@const charged = isFeatureCharged(f, i)}
+                  {@const fLim = getFeatureLimitedState(f, i)}
+                  <article class="item-card">
+                    <div class="item-head">
+                      <div>
+                        <div class="item-name">
+                          {f.name}
+                          {#if rechargeReq > 0}
+                            <button
+                              type="button"
+                              class="recharge-ind-btn mono"
+                              class:is-spent={!charged}
+                              disabled={readOnly}
+                              title={charged ? `Recarga ${rechargeReq}+ pronta (clique para marcar como gasta)` : `Gasta · Recarga ${rechargeReq}+ (clique para forçar recarga)`}
+                              onclick={() => toggleFeatureCharged(f, i)}
+                            >
+                              <svg viewBox="0 0 24 24" class="recharge-ind-svg" aria-hidden="true">
+                                <path d="M17.65,6.35C16.2,4.9 14.21,4 12,4A8,8 0 0,0 4,12A8,8 0 0,0 12,20C15.73,20 18.84,17.45 19.73,14H17.65C16.83,16.33 14.61,18 12,18A6,6 0 0,1 6,12A6,6 0 0,1 12,6C13.66,6 15.14,6.69 16.22,7.78L13,11H20V4L17.65,6.35Z" />
+                              </svg>
+                              <span>{charged ? `PRONTO (${rechargeReq}+)` : `RECARGAR ${rechargeReq}+`}</span>
+                            </button>
+                          {/if}
+                        </div>
+
+                        <div class="weapon-stats-row">
+                          {#if f.attackBonus !== undefined}
+                            <span class="weapon-stat mono" title="Bônus de Ataque">
+                              <b>{f.attackBonus >= 0 ? `+${f.attackBonus}` : f.attackBonus}</b> ATQ
+                            </span>
+                            {#if f.accuracy}
+                              <span class="weapon-stat mono" title="Precisão / Dificuldade">
+                                <b>{f.accuracy > 0 ? `+${f.accuracy}P` : `${f.accuracy}D`}</b>
+                              </span>
+                            {/if}
+                            {#if (f.range && f.range.length > 0) || (f.damage && f.damage.length > 0)}
+                              <span class="wstat-sep">//</span>
+                            {/if}
+                          {/if}
+
+                          {#each f.range ?? [] as r, rIdx (rIdx)}
+                            {@const rIcon = getRangeIcon(r.type)}
+                            <span class="weapon-stat" title={`${rIcon.label} ${r.val}`}>
+                              <svg xmlns="http://www.w3.org/2000/svg" viewBox="-11.5 780.5 24 24" class="wstat-svg" aria-hidden="true">
+                                <path d={rIcon.path} />
+                              </svg>
+                              <b>{r.val}</b>
+                            </span>
+                          {/each}
+
+                          {#if (f.range && f.range.length > 0) && (f.damage && f.damage.length > 0)}
+                            <span class="wstat-sep">//</span>
+                          {/if}
+
+                          {#each f.damage ?? [] as d, dIdx (dIdx)}
+                            {@const dIcon = getDamageIcon(d.type)}
+                            <span class="weapon-stat {dIcon.cls}" title={`${dIcon.label} ${d.val}`}>
+                              <svg xmlns="http://www.w3.org/2000/svg" viewBox="-11.5 780.5 24 24" class="wstat-svg" aria-hidden="true">
+                                {#if dIcon.flipX}
+                                  <g transform="translate(1,0) scale(-1,1)">
+                                    <path d={dIcon.path} />
+                                  </g>
+                                {:else}
+                                  <path d={dIcon.path} />
+                                {/if}
+                              </svg>
+                              <b>{d.val}</b>
+                            </span>
+                          {/each}
+                        </div>
+                      </div>
+
+                      <div class="item-actions">
+                        <button type="button" class="btn btn-primary btn-xs" onclick={() => void rollNpcAttack(f)}>
+                          Rolar
+                        </button>
+                        {#if rechargeReq > 0}
+                          <button
+                            type="button"
+                            class="btn btn-xs"
+                            onclick={() => void rollRecharge(fKey, f.id, f.name, rechargeReq)}
+                            title={`Rolar 1d6 para recarga (${rechargeReq}+)`}
+                          >
+                            Recarga {rechargeReq}+
+                          </button>
+                        {/if}
+                        <button
+                          type="button"
+                          class="btn btn-xs"
+                          onclick={() =>
+                            void publishCombatChatRoll({
+                              category: 'system',
+                              title: f.name,
+                              detail: f.effect || `${formatNpcRange(f)} ${formatNpcDamage(f)}`.trim() || 'Arma NPC.',
+                              actorName: npc?.name,
+                            })}
+                        >
+                          Chat
+                        </button>
+                        {#if f.effect}
+                          <button
+                            type="button"
+                            class="btn btn-xs desc-toggle-btn"
+                            class:is-open={Boolean(expandedDescriptions[fKey])}
+                            aria-expanded={Boolean(expandedDescriptions[fKey])}
+                            title={expandedDescriptions[fKey] ? 'Fechar descrição' : 'Abrir descrição'}
+                            onclick={() => toggleDesc(fKey)}
+                          >
+                            {expandedDescriptions[fKey] ? 'Ocultar ▴' : 'Desc. ▾'}
+                          </button>
+                        {/if}
+                      </div>
+                    </div>
+
+                    {#if (f.tags && f.tags.length > 0) || fLim}
+                      <div class="tags-row">
+                        {#each f.tags ?? [] as tag, tIdx (tIdx)}
+                          <TagChip {tag} />
+                        {/each}
+                        {#if fLim}
+                          <div class="hex-uses-bar" title={`Usos disponíveis: ${fLim.remaining}/${fLim.max}`}>
+                            {#each Array.from({ length: fLim.max }, (_, idx) => idx + 1) as n (n)}
+                              {@const filled = n <= fLim.remaining}
+                              <button
+                                type="button"
+                                class="hex-pip-btn"
+                                class:is-filled={filled}
+                                disabled={readOnly}
+                                aria-label={`Definir ${n} usos de ${f.name}`}
+                                onclick={() => setFeatureLimitedUses(f, i, fLim.max, n)}
+                              >
+                                <svg viewBox="0 0 24 24" class="hex-svg" aria-hidden="true">
+                                  {#if filled}
+                                    <path d="M21 16.5C21 16.88 20.79 17.21 20.47 17.38L12.57 21.82C12.41 21.94 12.21 22 12 22S11.59 21.94 11.43 21.82L3.53 17.38C3.21 17.21 3 16.88 3 16.5V7.5C3 7.12 3.21 6.79 3.53 6.62L11.43 2.18C11.59 2.06 11.79 2 12 2S12.41 2.06 12.57 2.18L20.47 6.62C20.79 6.79 21 7.12 21 7.5V16.5Z" />
+                                  {:else}
+                                    <path d="M21 16.5C21 16.88 20.79 17.21 20.47 17.38L12.57 21.82C12.41 21.94 12.21 22 12 22S11.59 21.94 11.43 21.82L3.53 17.38C3.21 17.21 3 16.88 3 16.5V7.5C3 7.12 3.21 6.79 3.53 6.62L11.43 2.18C11.59 2.06 11.79 2 12 2S12.41 2.06 12.57 2.18L20.47 6.62C20.79 6.79 21 7.12 21 7.5V16.5M12 4.15L5 8.09V15.91L12 19.85L19 15.91V8.09L12 4.15Z" />
+                                  {/if}
+                                </svg>
+                              </button>
+                            {/each}
+                            {#if !readOnly}
+                              <button
+                                type="button"
+                                class="hex-reset-btn"
+                                disabled={fLim.remaining >= fLim.max}
+                                title="Restaurar usos"
+                                aria-label={`Restaurar usos de ${f.name}`}
+                                onclick={() => resetFeatureLimitedUses(f, i, fLim.max)}
+                              >
+                                <svg viewBox="0 0 24 24" class="hex-reset-svg" aria-hidden="true">
+                                  <path d="M17.65,6.35C16.2,4.9 14.21,4 12,4A8,8 0 0,0 4,12A8,8 0 0,0 12,20C15.73,20 18.84,17.45 19.73,14H17.65C16.83,16.33 14.61,18 12,18A6,6 0 0,1 6,12A6,6 0 0,1 12,6C13.66,6 15.14,6.69 16.22,7.78L13,11H20V4L17.65,6.35Z" />
+                                </svg>
+                              </button>
+                            {/if}
+                          </div>
+                        {/if}
+                      </div>
+                    {/if}
+
+                    {#if f.effect && expandedDescriptions[fKey]}
+                      <div class="item-desc">{f.effect}</div>
+                    {/if}
+                  </article>
+                {/each}
+              {/if}
+            </div>
+          {/if}
+        </section>
+
+        <!-- Seção: Sistemas e Tech -->
+        <section class="acc-section">
+          <button
+            type="button"
+            class="acc-toggle"
+            class:active={openSections.systems}
+            aria-expanded={openSections.systems}
+            onclick={() => toggleSection('systems')}
+          >
+            <span>Sistemas ({npcSystems.length})</span>
+            <span class="acc-chevron mono">{openSections.systems ? '▾' : '▸'}</span>
+          </button>
+          {#if openSections.systems}
+            <div class="acc-body">
+              {#if npcSystems.length === 0}
+                <div class="empty-tab">Nenhum sistema equipado.</div>
+              {:else}
+                {#each npcSystems as { feature: f, index: i } (`${f.id}_${i}`)}
+                  {@const fKey = featureKey(f, i)}
+                  {@const rechargeReq = getFeatureRechargeThreshold(f)}
+                  {@const charged = isFeatureCharged(f, i)}
+                  {@const fLim = getFeatureLimitedState(f, i)}
+                  <article class="item-card">
+                    <div class="item-head">
+                      <div class="item-name">
+                        {f.name}
+                        {#if rechargeReq > 0}
+                          <button
+                            type="button"
+                            class="recharge-ind-btn mono"
+                            class:is-spent={!charged}
+                            disabled={readOnly}
+                            title={charged ? `Recarga ${rechargeReq}+ pronta (clique para marcar como gasta)` : `Gasta · Recarga ${rechargeReq}+ (clique para forçar recarga)`}
+                            onclick={() => toggleFeatureCharged(f, i)}
+                          >
+                            <svg viewBox="0 0 24 24" class="recharge-ind-svg" aria-hidden="true">
+                              <path d="M17.65,6.35C16.2,4.9 14.21,4 12,4A8,8 0 0,0 4,12A8,8 0 0,0 12,20C15.73,20 18.84,17.45 19.73,14H17.65C16.83,16.33 14.61,18 12,18A6,6 0 0,1 6,12A6,6 0 0,1 12,6C13.66,6 15.14,6.69 16.22,7.78L13,11H20V4L17.65,6.35Z" />
+                            </svg>
+                            <span>{charged ? `PRONTO (${rechargeReq}+)` : `RECARGAR ${rechargeReq}+`}</span>
+                          </button>
+                        {/if}
+                      </div>
+                      <div class="item-actions">
+                        <span class="type-chip">{localizeSystemType(f.type)}</span>
+                        {#if f.attackBonus !== undefined || f.type === 'Tech'}
+                          <button type="button" class="btn btn-primary btn-xs" onclick={() => void rollNpcAttack(f)}>
+                            Rolar
+                          </button>
+                        {/if}
+                        {#if rechargeReq > 0}
+                          <button
+                            type="button"
+                            class="btn btn-xs"
+                            onclick={() => void rollRecharge(fKey, f.id, f.name, rechargeReq)}
+                            title={`Rolar 1d6 para recarga (${rechargeReq}+)`}
+                          >
+                            Recarga {rechargeReq}+
+                          </button>
+                        {/if}
+                        <button
+                          type="button"
+                          class="btn btn-xs"
+                          onclick={() =>
+                            void publishCombatChatRoll({
+                              category: 'system',
+                              title: `Sistema: ${f.name}`,
+                              detail: f.effect || 'Ativado.',
+                              actorName: npc?.name,
+                            })}
+                        >
+                          Chat
+                        </button>
+                        {#if f.effect}
+                          <button
+                            type="button"
+                            class="btn btn-xs desc-toggle-btn"
+                            class:is-open={Boolean(expandedDescriptions[fKey])}
+                            aria-expanded={Boolean(expandedDescriptions[fKey])}
+                            title={expandedDescriptions[fKey] ? 'Fechar descrição' : 'Abrir descrição'}
+                            onclick={() => toggleDesc(fKey)}
+                          >
+                            {expandedDescriptions[fKey] ? 'Ocultar ▴' : 'Desc. ▾'}
+                          </button>
+                        {/if}
+                      </div>
+                    </div>
+
+                    {#if (f.tags && f.tags.length > 0) || fLim}
+                      <div class="tags-row">
+                        {#each f.tags ?? [] as tag, tIdx (tIdx)}
+                          <TagChip {tag} />
+                        {/each}
+                        {#if fLim}
+                          <div class="hex-uses-bar" title={`Usos disponíveis: ${fLim.remaining}/${fLim.max}`}>
+                            {#each Array.from({ length: fLim.max }, (_, idx) => idx + 1) as n (n)}
+                              {@const filled = n <= fLim.remaining}
+                              <button
+                                type="button"
+                                class="hex-pip-btn"
+                                class:is-filled={filled}
+                                disabled={readOnly}
+                                aria-label={`Definir ${n} usos de ${f.name}`}
+                                onclick={() => setFeatureLimitedUses(f, i, fLim.max, n)}
+                              >
+                                <svg viewBox="0 0 24 24" class="hex-svg" aria-hidden="true">
+                                  {#if filled}
+                                    <path d="M21 16.5C21 16.88 20.79 17.21 20.47 17.38L12.57 21.82C12.41 21.94 12.21 22 12 22S11.59 21.94 11.43 21.82L3.53 17.38C3.21 17.21 3 16.88 3 16.5V7.5C3 7.12 3.21 6.79 3.53 6.62L11.43 2.18C11.59 2.06 11.79 2 12 2S12.41 2.06 12.57 2.18L20.47 6.62C20.79 6.79 21 7.12 21 7.5V16.5Z" />
+                                  {:else}
+                                    <path d="M21 16.5C21 16.88 20.79 17.21 20.47 17.38L12.57 21.82C12.41 21.94 12.21 22 12 22S11.59 21.94 11.43 21.82L3.53 17.38C3.21 17.21 3 16.88 3 16.5V7.5C3 7.12 3.21 6.79 3.53 6.62L11.43 2.18C11.59 2.06 11.79 2 12 2S12.41 2.06 12.57 2.18L20.47 6.62C20.79 6.79 21 7.12 21 7.5V16.5M12 4.15L5 8.09V15.91L12 19.85L19 15.91V8.09L12 4.15Z" />
+                                  {/if}
+                                </svg>
+                              </button>
+                            {/each}
+                            {#if !readOnly}
+                              <button
+                                type="button"
+                                class="hex-reset-btn"
+                                disabled={fLim.remaining >= fLim.max}
+                                title="Restaurar usos"
+                                aria-label={`Restaurar usos de ${f.name}`}
+                                onclick={() => resetFeatureLimitedUses(f, i, fLim.max)}
+                              >
+                                <svg viewBox="0 0 24 24" class="hex-reset-svg" aria-hidden="true">
+                                  <path d="M17.65,6.35C16.2,4.9 14.21,4 12,4A8,8 0 0,0 4,12A8,8 0 0,0 12,20C15.73,20 18.84,17.45 19.73,14H17.65C16.83,16.33 14.61,18 12,18A6,6 0 0,1 6,12A6,6 0 0,1 12,6C13.66,6 15.14,6.69 16.22,7.78L13,11H20V4L17.65,6.35Z" />
+                                </svg>
+                              </button>
+                            {/if}
+                          </div>
+                        {/if}
+                      </div>
+                    {/if}
+
+                    {#if f.effect && expandedDescriptions[fKey]}
+                      <div class="item-desc">{f.effect}</div>
+                    {/if}
+                  </article>
+                {/each}
+              {/if}
+            </div>
+          {/if}
+        </section>
+
+        <!-- Seção: Traços -->
+        <section class="acc-section">
+          <button
+            type="button"
+            class="acc-toggle"
+            class:active={openSections.traits}
+            aria-expanded={openSections.traits}
+            onclick={() => toggleSection('traits')}
+          >
+            <span>Traços ({npcTraits.length})</span>
+            <span class="acc-chevron mono">{openSections.traits ? '▾' : '▸'}</span>
+          </button>
+          {#if openSections.traits}
+            <div class="acc-body">
+              {#if npcTraits.length === 0}
+                <div class="empty-tab">Nenhum traço encontrado.</div>
+              {:else}
+                {#each npcTraits as { feature: f, index: i } (`${f.id}_${i}`)}
+                  {@const fKey = featureKey(f, i)}
+                  {@const rechargeReq = getFeatureRechargeThreshold(f)}
+                  {@const charged = isFeatureCharged(f, i)}
+                  <article class="item-card">
+                    <div class="item-head">
+                      <div class="item-name">
+                        {f.name}
+                        {#if rechargeReq > 0}
+                          <button
+                            type="button"
+                            class="recharge-ind-btn mono"
+                            class:is-spent={!charged}
+                            disabled={readOnly}
+                            onclick={() => toggleFeatureCharged(f, i)}
+                          >
+                            <span>{charged ? `PRONTO (${rechargeReq}+)` : `RECARGAR ${rechargeReq}+`}</span>
+                          </button>
+                        {/if}
+                      </div>
+                      <div class="item-actions">
+                        {#if rechargeReq > 0}
+                          <button
+                            type="button"
+                            class="btn btn-xs"
+                            onclick={() => void rollRecharge(fKey, f.id, f.name, rechargeReq)}
+                            title={`Rolar 1d6 para recarga (${rechargeReq}+)`}
+                          >
+                            Recarga {rechargeReq}+
+                          </button>
+                        {/if}
+                        <button
+                          type="button"
+                          class="btn btn-xs"
+                          onclick={() =>
+                            void publishCombatChatRoll({
+                              category: 'system',
+                              title: `Traço: ${f.name}`,
+                              detail: f.effect || f.name,
+                              actorName: npc?.name,
+                            })}
+                        >
+                          Chat
+                        </button>
+                      </div>
+                    </div>
+                    {#if f.tags && f.tags.length > 0}
+                      <div class="tags-row">
+                        {#each f.tags as tag, tIdx (tIdx)}
+                          <TagChip {tag} />
+                        {/each}
+                      </div>
+                    {/if}
+                    {#if f.effect}
+                      <div class="item-desc">{f.effect}</div>
+                    {/if}
+                  </article>
+                {/each}
+              {/if}
+            </div>
+          {/if}
+        </section>
+
+        <!-- Seção: Condições -->
+        <section class="acc-section">
+          <button
+            type="button"
+            class="acc-toggle"
+            class:active={openSections.conditions}
+            aria-expanded={openSections.conditions}
+            onclick={() => toggleSection('conditions')}
+          >
+            <span>Condições ({combat.conditions.length})</span>
+            <span class="acc-chevron mono">{openSections.conditions ? '▾' : '▸'}</span>
+          </button>
+          {#if openSections.conditions}
+            <div class="acc-body">
+              <StatusConditionsGrid
+                conditions={combat.conditions}
+                {readOnly}
+                onChange={handleConditionsChange}
+              />
+            </div>
+          {/if}
+        </section>
+
+        <!-- Seção: Testes -->
+        <section class="acc-section">
+          <button
+            type="button"
+            class="acc-toggle"
+            class:active={openSections.checks}
+            aria-expanded={openSections.checks}
+            onclick={() => toggleSection('checks')}
+          >
+            <span>Testes</span>
+            <span class="acc-chevron mono">{openSections.checks ? '▾' : '▸'}</span>
+          </button>
+          {#if openSections.checks}
+            <div class="acc-body">
+              <div class="checks-panel">
+                <div class="item-card">
+                  <div class="item-head">
+                    <div>
+                      <div class="item-name">Teste de Dano Estrutural</div>
+                      <div class="item-meta">Tabela oficial LANCER · Estrutura atual: {combat.structure}/{npc.vitals.maxStructure}</div>
+                    </div>
+                    <button type="button" class="btn btn-primary btn-xs" onclick={() => void triggerNpcStructureCheck()}>
+                      Rolar Estrutura
+                    </button>
+                  </div>
+                </div>
+
+                {#if npc.vitals.maxStress > 0}
+                  <div class="item-card">
+                    <div class="item-head">
+                      <div>
+                        <div class="item-name">Teste de Superaquecimento</div>
+                        <div class="item-meta">Tabela oficial LANCER · Estresse atual: {combat.stress}/{npc.vitals.maxStress}</div>
+                      </div>
+                      <button type="button" class="btn btn-accent btn-xs" onclick={() => void triggerNpcStressCheck()}>
+                        Rolar Estresse
+                      </button>
+                    </div>
+                  </div>
+                {/if}
+              </div>
+            </div>
+          {/if}
+        </section>
+      </div>
     </div>
 
     <PendingCheckBanner
@@ -925,21 +1523,26 @@
       onCancelBurnPrompt={() => (burnPromptOpen = false)}
     />
 
+    {#if notice}
+      <div class="notice-strip" role="status" aria-live="polite">
+        <span class="notice-text">{notice}</span>
+        <button
+          type="button"
+          class="notice-close"
+          title="Fechar aviso"
+          onclick={() => (notice = '')}
+        >
+          ×
+        </button>
+      </div>
+    {/if}
+
     <footer class="npc-footer">
-      <button type="button" class="btn footer-btn" onclick={onBack}>Voltar</button>
-      {#if !readOnly}
-        <button type="button" class="btn footer-btn" onclick={() => void rollAllRecharges()} title="Rola 1d6 único para todas as habilidades Recarga X+ gastas">
-          Recarga (1d6)
-        </button>
-        <button type="button" class="btn footer-btn" onclick={() => void stabilizeNpc()}>
-          Estabilizar NPC
-        </button>
-        <button type="button" class="btn btn-accent footer-btn" onclick={() => void endNpcTurn()}>
-          Fim de Turno
-        </button>
-      {/if}
-      <button type="button" class="btn btn-accent footer-btn" onclick={onOpenChat}>
-        Chat
+      <button type="button" class="btn btn-accent footer-btn" disabled={readOnly} onclick={() => void endNpcTurn()}>
+        Finalizar Turno
+      </button>
+      <button type="button" class="btn footer-btn" onclick={onOpenChat}>
+        Chat da Mesa
       </button>
     </footer>
   {/if}
@@ -972,26 +1575,72 @@
     color: var(--error);
   }
 
+  .readonly-banner {
+    padding: 5px 8px;
+    background: var(--surface);
+    border: 1px solid var(--info);
+    color: var(--text);
+    font-size: 11px;
+    font-weight: 600;
+  }
+
   .npc-top-strip {
     display: flex;
     justify-content: space-between;
     align-items: center;
     gap: 8px;
     flex-wrap: wrap;
-    padding: 6px 8px;
+    padding: 5px 8px;
     background: var(--surface);
     border: 1px solid var(--panel-border);
   }
 
-  .tier-switch,
-  .acc-control {
+  .tier-switch {
     display: flex;
     align-items: center;
     gap: 5px;
   }
 
+  .active-rules-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .rule-badge {
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    padding: 2px 6px;
+    border: 1px solid var(--panel-border);
+    background: var(--surface);
+    color: var(--text);
+  }
+
+  .rule-badge.tone-warning {
+    border-color: var(--warning);
+    color: var(--warning);
+  }
+
+  .rule-badge.tone-overcharge {
+    border-color: var(--action-overcharge);
+    color: var(--action-overcharge);
+  }
+
+  .rule-badge.tone-error {
+    border-color: var(--error);
+    color: var(--error);
+  }
+
+  .rule-badge.tone-info {
+    border-color: var(--secondary);
+    color: var(--secondary);
+  }
+
   .lbl {
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 700;
     color: var(--subtle);
   }
@@ -1000,7 +1649,6 @@
     font-size: 10px;
     font-weight: 700;
     padding: 2px 6px;
-    border: 1px solid var(--panel-border);
     color: var(--secondary);
   }
 
@@ -1104,44 +1752,201 @@
     fill: currentColor;
   }
 
+  .actions-strip {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 4px 0 2px;
+  }
+
+  .actions-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .actions-overline {
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--subtle);
+  }
+
+  .action-tiles-row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    width: 100%;
+  }
+
+  .action-tile {
+    flex: 1 1 0;
+    min-width: 0;
+    height: 32px;
+    padding: 0 4px;
+    border: 1px solid transparent;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: opacity 0.12s ease, background-color 0.12s ease;
+  }
+
+  .tile-svg {
+    width: 21px;
+    height: 21px;
+    fill: var(--stark);
+  }
+
+  .tile-protocol {
+    background: var(--secondary);
+  }
+
+  .tile-full {
+    background: var(--action-full);
+  }
+
+  .tile-quick {
+    background: var(--action-quick);
+  }
+
+  .tile-move {
+    background: var(--primary);
+  }
+
+  .tile-overcharge {
+    background: var(--action-overcharge);
+  }
+
+  .tile-overcharge .tile-svg {
+    fill: var(--anti);
+  }
+
+  .tile-reaction {
+    background: var(--action-reaction);
+  }
+
+  .action-tile.spent {
+    background: var(--surface);
+    border-color: var(--panel-border);
+    opacity: 0.35;
+  }
+
+  .action-tile.spent .tile-svg {
+    fill: var(--subtle);
+  }
+
+  .tile-swap {
+    color: var(--subtle);
+    font-size: 13px;
+    font-weight: 700;
+    flex-shrink: 0;
+    padding: 0 1px;
+  }
+
   .notice-strip {
-    padding: 5px 8px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 10px;
     background: var(--panel);
+    border-top: 1px solid var(--panel-border);
     border-left: 3px solid var(--secondary);
     font-size: 12px;
     color: var(--stark);
   }
 
-  .subtabs {
-    display: flex;
-    gap: 4px;
-    border-bottom: 1px solid var(--panel-border);
-    padding-bottom: 6px;
+  .notice-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
-  .subtab {
-    padding: 4px 9px;
+  .notice-close {
+    flex-shrink: 0;
+    border: none;
     background: transparent;
-    border: 1px solid var(--panel-border);
     color: var(--subtle);
-    font-size: 11px;
+    font-size: 14px;
+    line-height: 1;
+    padding: 0 4px;
+    cursor: pointer;
+  }
+
+  .notice-close:hover {
+    color: var(--stark);
+  }
+
+  .accordion-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .acc-section {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .acc-toggle {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 6px 10px;
+    background: var(--surface);
+    border: 1px solid var(--panel-border);
+    border-radius: 0;
+    color: var(--text);
+    font-size: 12px;
     font-weight: 700;
     text-transform: uppercase;
+    letter-spacing: 0.04em;
+    cursor: pointer;
+    text-align: left;
   }
 
-  .subtab.active {
-    background: var(--accent);
+  .acc-toggle:hover {
+    background: var(--surface-hover);
+    color: var(--stark);
+  }
+
+  .acc-toggle.active {
+    background: var(--panel);
     border-color: var(--accent);
     color: var(--stark);
   }
 
-  .feat-list {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
+  .acc-chevron {
+    font-size: 12px;
+    color: var(--subtle);
   }
 
-  .feat-card {
+  .acc-toggle.active .acc-chevron {
+    color: var(--stark);
+  }
+
+  .acc-body {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-top: 6px;
+  }
+
+  .empty-tab {
+    padding: 16px;
+    text-align: center;
+    color: var(--subtle);
+    font-size: 12px;
+    border: 1px solid var(--panel-border);
+    background: var(--surface);
+  }
+
+  .item-card {
     background: var(--surface);
     border: 1px solid var(--panel-border);
     padding: 8px 10px;
@@ -1150,7 +1955,7 @@
     gap: 5px;
   }
 
-  .feat-head {
+  .item-head {
     display: flex;
     justify-content: space-between;
     align-items: center;
@@ -1158,34 +1963,104 @@
     flex-wrap: wrap;
   }
 
-  .feat-name {
+  .item-name {
     font-size: 13px;
     font-weight: 700;
     color: var(--stark);
   }
 
-  .feat-meta {
+  .item-meta {
     font-size: 11px;
     color: var(--subtle);
   }
 
-  .feat-actions {
+  .weapon-stats-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    font-size: 12px;
+    color: var(--stark);
+    margin-top: 2px;
+  }
+
+  .weapon-stat {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+  }
+
+  .weapon-stat b {
+    font-weight: 700;
+    color: var(--stark);
+  }
+
+  .wstat-svg {
+    width: 15px;
+    height: 15px;
+    fill: currentColor;
+    flex-shrink: 0;
+  }
+
+  .wstat-sep {
+    opacity: 0.5;
+    color: var(--subtle);
+    font-family: var(--font-mono);
+  }
+
+  .dmg-kinetic { color: var(--subtle); }
+  .dmg-energy { color: var(--secondary); }
+  .dmg-explosive { color: var(--warning); }
+  .dmg-burn { color: var(--error); }
+  .dmg-heat { color: var(--accent); }
+  .dmg-variable { color: var(--text); }
+
+  .item-actions {
     display: flex;
     gap: 4px;
     flex-wrap: wrap;
+    align-items: center;
   }
 
-  .feat-tags {
+  .type-chip {
+    font-size: 9px;
+    padding: 1px 5px;
+    background: var(--bg);
+    border: 1px solid var(--panel-border);
+    color: var(--subtle);
+    text-transform: uppercase;
+  }
+
+  .tags-row {
     display: flex;
     flex-wrap: wrap;
     gap: 4px;
     align-items: center;
   }
 
-  .feat-desc {
+  .item-desc {
     font-size: 12px;
     color: var(--subtle);
     line-height: 1.4;
+    white-space: pre-line;
+    border-top: 1px solid var(--panel-border);
+    padding-top: 5px;
+    margin-top: 2px;
+  }
+
+  .desc-toggle-btn {
+    color: var(--subtle);
+  }
+
+  .desc-toggle-btn.is-open {
+    border-color: var(--secondary);
+    color: var(--secondary);
+  }
+
+  .checks-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
   }
 
   .npc-footer {

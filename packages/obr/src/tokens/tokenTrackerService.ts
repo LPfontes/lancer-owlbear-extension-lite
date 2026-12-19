@@ -30,6 +30,7 @@ import {
 } from './tokenTrackerSummary.ts'
 import { layoutTokenTrackers } from './tokenTrackerLayout.ts'
 import { buildTokenTrackerItems, isTokenTrackerItem } from './tokenTrackerRender.ts'
+import { getTokenOwnBounds } from './statusMarkerService.ts'
 import {
   isTokenTracked,
   loadLocalTrackerPrefs,
@@ -121,7 +122,11 @@ export class TokenTrackerService {
     this.prefs = prefs
     if (persist) saveLocalTrackerPrefs(prefs)
     this.emitChange()
-    this.scheduleRefreshAll()
+    if (this.started) {
+      this.scheduleRefreshAll()
+    } else {
+      notifyTokenTrackersChanged()
+    }
   }
 
   public async saveRoomConfig(config: TokenTrackerConfig): Promise<void> {
@@ -137,7 +142,11 @@ export class TokenTrackerService {
         // ignore
       }
     }
-    this.scheduleRefreshAll()
+    if (this.started) {
+      this.scheduleRefreshAll()
+    } else {
+      notifyTokenTrackersChanged()
+    }
   }
 
   public async loadRoomConfig(): Promise<TokenTrackerConfig> {
@@ -188,6 +197,7 @@ export class TokenTrackerService {
           | undefined
         if (!data) return
         if (data.scope === 'token_trackers_refresh') {
+          this.prefs = loadLocalTrackerPrefs()
           if (data.tokenId) void this.refreshToken(data.tokenId)
           else if (data.sheetId) void this.refreshTokensForSheet(data.sheetId)
           else this.scheduleRefreshAll()
@@ -257,12 +267,16 @@ export class TokenTrackerService {
   }
 
   public scheduleRefreshAll(): void {
+    if (!this.started) {
+      notifyTokenTrackersChanged()
+      return
+    }
     this.pendingRefresh.add('*')
     this.schedulePendingRefresh()
   }
 
   private schedulePendingRefresh(): void {
-    if (this.refreshTimer) return
+    if (!this.started || this.refreshTimer) return
     this.refreshTimer = setTimeout(() => {
       this.refreshTimer = null
       const ids = [...this.pendingRefresh]
@@ -278,6 +292,7 @@ export class TokenTrackerService {
   }
 
   public refreshToken(tokenId: string): Promise<void> {
+    if (!this.started) return Promise.resolve()
     const previous = this.queues.get(tokenId) ?? Promise.resolve()
     const next = previous
       .catch(() => {})
@@ -294,7 +309,7 @@ export class TokenTrackerService {
   }
 
   public async refreshTokensForSheet(sheetId: string): Promise<void> {
-    if (!OBR.isAvailable || !(await OBR.scene.isReady().catch(() => false))) return
+    if (!this.started || !OBR.isAvailable || !(await OBR.scene.isReady().catch(() => false))) return
     const tokens = await this.getBoundTokens()
     const target = sheetId.toLowerCase()
     for (const token of tokens) {
@@ -309,7 +324,7 @@ export class TokenTrackerService {
   }
 
   public async refreshAll(): Promise<void> {
-    if (!OBR.isAvailable || !(await OBR.scene.isReady().catch(() => false))) return
+    if (!this.started || !OBR.isAvailable || !(await OBR.scene.isReady().catch(() => false))) return
     const tokens = await this.getBoundTokens()
     const pruned = pruneWatchlist(
       this.prefs,
@@ -430,7 +445,7 @@ export class TokenTrackerService {
   }
 
   private async applyTokenTrackers(tokenId: string): Promise<void> {
-    if (!OBR.isAvailable || !(await OBR.scene.isReady().catch(() => false))) return
+    if (!this.started || !OBR.isAvailable || !(await OBR.scene.isReady().catch(() => false))) return
 
     const token = (await OBR.scene.items.getItems([tokenId]).catch(() => [] as Item[]))[0]
     if (!token) {
@@ -479,11 +494,13 @@ export class TokenTrackerService {
       return
     }
 
-    const bounds = await OBR.scene.items.getItemBounds([tokenId]).catch(() => null)
-    if (!bounds) {
+    const rawBounds = await OBR.scene.items.getItemBounds([tokenId]).catch(() => null)
+    if (!rawBounds) {
       await this.clearItems(tokenId)
       return
     }
+    const sceneDpi = (await OBR.scene.grid.getDpi().catch(() => 150)) || 150
+    const bounds = getTokenOwnBounds(token, sceneDpi, rawBounds)
 
     const { commands } = layoutTokenTrackers({
       bounds,
@@ -509,7 +526,7 @@ export class TokenTrackerService {
 
     const wanted = buildTokenTrackerItems(tokenId, commands, {
       visible: token.visible,
-      sceneDpi: await OBR.scene.grid.getDpi().catch(() => 150),
+      sceneDpi,
     })
     await this.syncItems(tokenId, wanted)
   }

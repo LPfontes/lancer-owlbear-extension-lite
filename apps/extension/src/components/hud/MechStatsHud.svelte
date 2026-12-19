@@ -205,6 +205,79 @@
 </script>
 
 <div class="hud-wrapper">
+  <!-- EDITAR ATRIBUTOS (top-right tactical tab) -->
+  {#if !readOnly}
+    <div class="edit-row">
+      <button
+        type="button"
+        class="edit-attrs-btn"
+        onclick={() => {
+          showEditPanel = !showEditPanel
+          if (showEditPanel) showDamagePanel = false
+        }}
+      >
+        <span class="corner-light-sm" aria-hidden="true"></span>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="-11.5 780.5 24 24" class="edit-icon">
+          <path
+            d="M0.5,782.5l3.81,3.81l-3.81,3.81l-3.81-3.81L0.5,782.5z M8.12,790.12v6.67c-2.86,0.95-4.76,0-7.62,2.86 c-2.86-2.86-4.76-1.91-7.62-2.86v-6.67c2.86,0.95,4.77,0.02,7.62,2.86C3.36,790.12,5.26,791.07,8.12,790.12L8.12,790.12z M10.02,792.02v7.62l-7.62,1.9v0.95H-1.4v-0.95l-7.62-1.9v-7.62l0.95,0.24v6.43l7.62,1.9v0.71l0.95,0.24l0.95-0.24v-0.71l7.62-1.9 v-6.43L10.02,792.02z"
+          />
+        </svg>
+        <span>EDITAR ATRIBUTOS</span>
+      </button>
+    </div>
+
+    {#if showEditPanel}
+      <div class="inline-drawer edit-drawer">
+        <div class="edit-grid">
+          <div class="edit-item">
+            <span class="edit-lbl">PV</span>
+            <div class="stepper">
+              <button type="button" class="step-btn" onclick={() => step('hp', hp, -1, 0, maxHp)}>-</button>
+              <span class="mono">{hp}/{maxHp}</span>
+              <button type="button" class="step-btn" onclick={() => step('hp', hp, 1, 0, maxHp)}>+</button>
+            </div>
+          </div>
+          {#if maxHeat > 0}
+            <div class="edit-item">
+              <span class="edit-lbl">CALOR</span>
+              <div class="stepper">
+                <button type="button" class="step-btn" onclick={() => step('heat', heat, -1, 0, maxHeat + 20)}>-</button>
+                <span class="mono">{heat}/{maxHeat}</span>
+                <button type="button" class="step-btn" onclick={() => step('heat', heat, 1, 0, maxHeat + 20)}>+</button>
+              </div>
+            </div>
+          {/if}
+          <div class="edit-item">
+            <span class="edit-lbl">BLI</span>
+            <div class="stepper">
+              <button type="button" class="step-btn" onclick={() => step('overshield', overshield, -1, 0, 99)}>-</button>
+              <span class="mono">{overshield}</span>
+              <button type="button" class="step-btn" onclick={() => step('overshield', overshield, 1, 0, 99)}>+</button>
+            </div>
+          </div>
+          <div class="edit-item">
+            <span class="edit-lbl">QMD</span>
+            <div class="stepper">
+              <button type="button" class="step-btn" onclick={() => step('burn', burn, -1, 0, 99)}>-</button>
+              <span class="mono">{burn}</span>
+              <button type="button" class="step-btn" onclick={() => step('burn', burn, 1, 0, 99)}>+</button>
+            </div>
+          </div>
+          {#if repairs !== undefined && maxRepairs !== undefined && maxRepairs > 0}
+            <div class="edit-item">
+              <span class="edit-lbl">REPAROS</span>
+              <div class="stepper">
+                <button type="button" class="step-btn" onclick={() => step('repairs', repairs, -1, 0, maxRepairs)}>-</button>
+                <span class="mono">{repairs}/{maxRepairs}</span>
+                <button type="button" class="step-btn" onclick={() => step('repairs', repairs, 1, 0, maxRepairs)}>+</button>
+              </div>
+            </div>
+          {/if}
+        </div>
+      </div>
+    {/if}
+  {/if}
+
   <!-- COBERTURA -->
   <div class="cover-box">
     <div class="section-overline">COBERTURA</div>
@@ -622,79 +695,6 @@
         {/if}
       {/if}
     </div>
-
-    <!-- EDITAR ATRIBUTOS (bottom-right tactical tab) -->
-    {#if !readOnly}
-      <div class="edit-row">
-        <button
-          type="button"
-          class="edit-attrs-btn"
-          onclick={() => {
-            showEditPanel = !showEditPanel
-            if (showEditPanel) showDamagePanel = false
-          }}
-        >
-          <span class="corner-light-sm" aria-hidden="true"></span>
-          <svg xmlns="http://www.w3.org/2000/svg" viewBox="-11.5 780.5 24 24" class="edit-icon">
-            <path
-              d="M0.5,782.5l3.81,3.81l-3.81,3.81l-3.81-3.81L0.5,782.5z M8.12,790.12v6.67c-2.86,0.95-4.76,0-7.62,2.86 c-2.86-2.86-4.76-1.91-7.62-2.86v-6.67c2.86,0.95,4.77,0.02,7.62,2.86C3.36,790.12,5.26,791.07,8.12,790.12L8.12,790.12z M10.02,792.02v7.62l-7.62,1.9v0.95H-1.4v-0.95l-7.62-1.9v-7.62l0.95,0.24v6.43l7.62,1.9v0.71l0.95,0.24l0.95-0.24v-0.71l7.62-1.9 v-6.43L10.02,792.02z"
-            />
-          </svg>
-          <span>EDITAR ATRIBUTOS</span>
-        </button>
-      </div>
-
-      {#if showEditPanel}
-        <div class="inline-drawer edit-drawer">
-          <div class="edit-grid">
-            <div class="edit-item">
-              <span class="edit-lbl">PV</span>
-              <div class="stepper">
-                <button type="button" class="step-btn" onclick={() => step('hp', hp, -1, 0, maxHp)}>-</button>
-                <span class="mono">{hp}/{maxHp}</span>
-                <button type="button" class="step-btn" onclick={() => step('hp', hp, 1, 0, maxHp)}>+</button>
-              </div>
-            </div>
-            {#if maxHeat > 0}
-              <div class="edit-item">
-                <span class="edit-lbl">CALOR</span>
-                <div class="stepper">
-                  <button type="button" class="step-btn" onclick={() => step('heat', heat, -1, 0, maxHeat + 20)}>-</button>
-                  <span class="mono">{heat}/{maxHeat}</span>
-                  <button type="button" class="step-btn" onclick={() => step('heat', heat, 1, 0, maxHeat + 20)}>+</button>
-                </div>
-              </div>
-            {/if}
-            <div class="edit-item">
-              <span class="edit-lbl">BLI</span>
-              <div class="stepper">
-                <button type="button" class="step-btn" onclick={() => step('overshield', overshield, -1, 0, 99)}>-</button>
-                <span class="mono">{overshield}</span>
-                <button type="button" class="step-btn" onclick={() => step('overshield', overshield, 1, 0, 99)}>+</button>
-              </div>
-            </div>
-            <div class="edit-item">
-              <span class="edit-lbl">QMD</span>
-              <div class="stepper">
-                <button type="button" class="step-btn" onclick={() => step('burn', burn, -1, 0, 99)}>-</button>
-                <span class="mono">{burn}</span>
-                <button type="button" class="step-btn" onclick={() => step('burn', burn, 1, 0, 99)}>+</button>
-              </div>
-            </div>
-            {#if repairs !== undefined && maxRepairs !== undefined && maxRepairs > 0}
-              <div class="edit-item">
-                <span class="edit-lbl">REPAROS</span>
-                <div class="stepper">
-                  <button type="button" class="step-btn" onclick={() => step('repairs', repairs, -1, 0, maxRepairs)}>-</button>
-                  <span class="mono">{repairs}/{maxRepairs}</span>
-                  <button type="button" class="step-btn" onclick={() => step('repairs', repairs, 1, 0, maxRepairs)}>+</button>
-                </div>
-              </div>
-            {/if}
-          </div>
-        </div>
-      {/if}
-    {/if}
   </section>
 </div>
 
@@ -1372,7 +1372,6 @@
   .edit-row {
     display: flex;
     justify-content: flex-end;
-    margin-top: 4px;
   }
 
   .edit-attrs-btn {
