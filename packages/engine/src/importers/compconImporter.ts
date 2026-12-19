@@ -1,6 +1,13 @@
 import { unwrapCompconPayload, type ResolvedCatalog } from '../catalog/resolvedCatalog.ts'
 import { createFreshTurnEconomy, type CombatVitalState, type TurnActionEconomy } from '../combat/rules.ts'
 
+export interface ActiveTagView {
+  id: string
+  name: string
+  val?: number | string
+  description?: string
+}
+
 export interface ActiveWeaponView {
   id: string
   instanceKey?: string
@@ -11,7 +18,7 @@ export interface ActiveWeaponView {
   weaponType: string
   range: Array<{ type: string; val: number }>
   damage: Array<{ type: string; val: string }>
-  tags: Array<{ id: string; name: string; val?: number | string }>
+  tags: ActiveTagView[]
   effect: string
   loaded: boolean
   destroyed: boolean
@@ -35,7 +42,7 @@ export interface ActiveSystemView {
   destroyed: boolean
   uses?: number
   maxUses?: number
-  tags: Array<{ id: string; name: string; val?: number | string }>
+  tags: ActiveTagView[]
   actions?: ActiveSystemActionView[]
 }
 
@@ -110,7 +117,7 @@ export interface ActiveNpcFeatureView {
   uses?: number
   maxUses?: number
   recharge?: number
-  tags?: Array<{ id: string; name: string; val?: number | string }>
+  tags?: ActiveTagView[]
   attackBonus?: number
   accuracy?: number
   damage?: Array<{ type: string; val: number | string }>
@@ -266,6 +273,47 @@ function resolveEffectText(def: Record<string, unknown>, catalog: ResolvedCatalo
   return desc.trim() ? stripBasicHtml(desc) : ''
 }
 
+const FALLBACK_TAG_DESCRIPTIONS_PT: Record<string, string> = {
+  tg_accurate: 'Ataques feitos com esta arma recebem +{VAL} de Precisão.',
+  tg_inaccurate: 'Ataques feitos com esta arma recebem +{VAL} de Dificuldade.',
+  tg_ap: 'O dano causado por esta arma ignora Armadura.',
+  tg_reliable: 'Mesmo em um erro, esta arma causa no mínimo {VAL} de dano (mesmo tipo da arma).',
+  tg_loading: 'Esta arma precisa ser recarregada (Estabilizar ou efeito equivalente) após disparar.',
+  tg_ordnance: 'Só pode disparar antes de se mover ou realizar outras ações no turno; não pode atacar alvos Engajados nem fazer Vigília.',
+  tg_overkill: 'Ao rolar 1 em qualquer dado de dano, sofra 1 de Calor e rerole o dado (repetindo para novos 1s).',
+  tg_seeking: 'Ignora Cobertura e linha de visão, desde que exista um caminho até o alvo dentro do Alcance.',
+  tg_smart: 'Ataca a Defesa-E do alvo em vez da Evasão.',
+  tg_knockback: 'Em um acerto, você pode empurrar o alvo até {VAL} espaços em linha reta para longe de você.',
+  tg_arcing: 'Pode disparar sobre obstáculos sem linha de visão (ainda sujeito à Cobertura).',
+  tg_heat_self: 'Ao disparar ou usar este item, seu mecha sofre {VAL} de Calor.',
+  tg_burn: 'Ignora Armadura; o alvo marca Queimadura e faz Teste de Engenharia no fim do turno.',
+  tg_limited: 'Pode ser usado apenas {VAL} vezes por missão (recarrega em Reparo Completo).',
+  tg_unique: 'Você só pode instalar uma cópia deste item por mecha.',
+  tg_ai: 'Concede ou exige uma IA/PNH instalada (máximo 1 sistema de IA por mecha por padrão).',
+  tg_danger_zone: 'Só pode ser usado enquanto seu mecha estiver na Zona de Perigo (Calor ≥ metade do limite).',
+  tg_recharge: 'No início do seu turno, role 1d6; em {VAL}+ este equipamento recarrega.',
+  tg_protocol: 'Só pode ser ativado ou desativado no início do seu turno como uma Ação Livre.',
+  tg_reaction: 'Ativado fora do seu turno quando o gatilho especificado ocorrer.',
+  tg_free_action: 'Pode ser usado como uma Ação Livre durante o seu turno.',
+  tg_quick_tech: 'Requer uma Ação Rápida de Tecnologia para ativar.',
+  tg_full_tech: 'Requer uma Ação Completa de Tecnologia para ativar.',
+  tg_invade: 'Opção de Invasão usada ao acertar um Ataque Tecnológico.',
+  tg_deployable: 'Objeto posicionado no campo de batalha com PV, Evasão e tamanho próprios.',
+  tg_drone: 'Drone autônomo posicionado no campo de batalha que atua sob suas ordens.',
+  tg_mine: 'Mina plantada em um espaço adjacente que arma no início do próximo turno.',
+  tg_grenade: 'Granada arremessada dentro do Alcance especificado.',
+  tg_shield: 'Sistema defensivo de barreira ou campo energético.',
+  tg_mod: 'Modificação acoplada a uma arma; cada arma aceita apenas 1 Mod.',
+  tg_indestructible: 'Este equipamento não pode ser destruído por Trauma de Sistema ou efeitos similares.',
+  tg_efficient: 'No final de qualquer cena em que este sistema for usado, você recupera 1 Energia do Núcleo.',
+  tg_exotic: 'Equipamento exótico especial obtido em narrativa; no máximo 2 instalados por mecha.',
+  tg_thrown: 'Pode ser arremessada até Alcance {VAL}, exigindo recuperação posterior.',
+  tg_overshield: 'Concede Blindagem temporária que absorve dano antes dos PV (não acumula, fica o maior valor).',
+  tg_resistance: 'Reduz pela metade (arredondado para cima) o dano do tipo indicado após Armadura.',
+  tg_archaic: 'Arma antiquada; não consegue causar dano a mechas.',
+  tg_sidearm: 'Pode ser usada em combate próximo sem penalidades adicionais de engajamento.',
+}
+
 function formatTagName(catalog: ResolvedCatalog, tagId: string, val?: unknown): string {
   const rawName = catalog.itemName(tagId, tagId)
   if (val !== undefined && val !== null && val !== '') {
@@ -274,17 +322,36 @@ function formatTagName(catalog: ResolvedCatalog, tagId: string, val?: unknown): 
   return rawName.replace(/\s*\{VAL\}/gi, '')
 }
 
+function formatTagDescription(
+  catalog: ResolvedCatalog,
+  tagId: string,
+  val?: unknown
+): string | undefined {
+  const fromCatalog = catalog.itemField(tagId, 'description', '')
+  const rawDesc = fromCatalog.trim()
+    ? stripBasicHtml(fromCatalog)
+    : (FALLBACK_TAG_DESCRIPTIONS_PT[tagId.toLowerCase()] ?? '')
+  if (!rawDesc) return undefined
+  if (val !== undefined && val !== null && val !== '') {
+    return rawDesc.replace(/\{VAL\}/gi, String(val))
+  }
+  return rawDesc.replace(/\{VAL\}/gi, '1')
+}
+
 function resolveTags(
   catalog: ResolvedCatalog,
   rawTags: unknown
-): Array<{ id: string; name: string; val?: number | string }> {
+): ActiveTagView[] {
   if (!Array.isArray(rawTags)) return []
   return rawTags
     .filter((t): t is Record<string, unknown> => Boolean(t && typeof t === 'object' && (t as Record<string, unknown>).id))
     .map(t => {
       const id = String(t.id)
       const val = typeof t.val === 'number' || typeof t.val === 'string' ? t.val : undefined
-      return { id, name: formatTagName(catalog, id, val), val }
+      const description = formatTagDescription(catalog, id, val)
+      return description
+        ? { id, name: formatTagName(catalog, id, val), val, description }
+        : { id, name: formatTagName(catalog, id, val), val }
     })
 }
 
@@ -853,16 +920,7 @@ export function hydrateNpcSheet(
       const rawDamage = Array.isArray(def.damage) ? (def.damage as Record<string, unknown>[]) : []
       const rawRange = Array.isArray(def.range) ? (def.range as Record<string, unknown>[]) : []
       const rawTags = Array.isArray(def.tags) ? (def.tags as Record<string, unknown>[]) : []
-      const tags = rawTags
-        .filter(isRec)
-        .map(t => {
-          const tid = String(t.id ?? '')
-          return {
-            id: tid,
-            name: formatTagName(catalog, tid, t.val),
-            val: t.val as number | string | undefined,
-          }
-        })
+      const tags = resolveTags(catalog, rawTags)
       const rechargeTag = tags.find(t => t.id.toLowerCase() === 'tg_recharge' || /recharge|recarga/i.test(t.name))
       const rechargeVal =
         typeof def.recharge === 'number'

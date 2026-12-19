@@ -12,6 +12,7 @@
     formatRangeListPt,
     localizeWeaponProfile,
   } from '../../lib/lancerTerms.ts'
+  import TagChip from '../hud/TagChip.svelte'
 
   export interface MountWeaponItem {
     weapon: ActiveWeaponView
@@ -394,7 +395,7 @@
                     <span class="wc-tag is-warn">DESCARREGADA</span>
                   {/if}
                   {#each w.tags as tg, ti (ti)}
-                    <span class="wc-tag">{tg.name}</span>
+                    <TagChip tag={tg} variant="compact" />
                   {/each}
                 </div>
               </div>
@@ -467,7 +468,7 @@
                       <span class="wc-tag is-warn">DESCARREGADA</span>
                     {/if}
                     {#each w.tags as tg, ti (ti)}
-                      <span class="wc-tag">{tg.name}</span>
+                      <TagChip tag={tg} variant="compact" />
                     {/each}
                   </div>
                 </div>
@@ -709,7 +710,6 @@
 
   .wc-type {
     padding: 1px 5px;
-    border: 1px solid var(--panel-border);
     color: var(--subtle);
     font-size: 10px;
     font-weight: 700;
@@ -738,8 +738,6 @@
 
   .wc-tag {
     padding: 1px 5px;
-    background: var(--surface);
-    border: 1px solid var(--panel-border);
     color: var(--subtle);
     font-size: 9px;
     font-weight: 700;

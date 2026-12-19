@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
+  import OBR from '@owlbear-rodeo/sdk'
   import { hydrateEncounterData } from '@lancer-lite/engine'
   import {
     applyResponsiveActionSize,
@@ -295,7 +296,10 @@
         onOpenSheet={(type, id) => navigate({ view: type, sheetId: id })}
       />
     {:else if route.view === 'chat'}
-      <TableChat embedded={true} />
+      <TableChat
+        embedded={true}
+        onOpenSheet={(type, id) => navigate({ view: type, sheetId: id })}
+      />
     {:else}
       <ModalApp
         embedded={true}
@@ -314,7 +318,9 @@
     {/if}
   </div>
 
-  <Dice3DOverlay />
+  {#if !OBR.isAvailable}
+    <Dice3DOverlay />
+  {/if}
 </div>
 
 <style>

@@ -1,5 +1,6 @@
 import OBR from '@owlbear-rodeo/sdk'
 import {
+  DICE_3D_POPOVER_ID,
   DRAG_OVERLAY_POPOVER_ID,
   LOCAL_IPC_CHANNEL,
   MODAL_ID,
@@ -75,12 +76,34 @@ export async function getObrViewport(): Promise<ViewportSize> {
       OBR.viewport.getWidth(),
       OBR.viewport.getHeight(),
     ])
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width < 240 || height < 240) {
+      return readViewport()
+    }
     return {
-      width: Math.max(320, Math.round(width)),
-      height: Math.max(320, Math.round(height)),
+      width: Math.round(width),
+      height: Math.round(height),
     }
   } catch {
     return readViewport()
+  }
+}
+
+async function getVerifiedObrViewport(): Promise<ViewportSize | null> {
+  if (!(await waitForObrReady())) return null
+  try {
+    const [width, height] = await Promise.all([
+      OBR.viewport.getWidth(),
+      OBR.viewport.getHeight(),
+    ])
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width < 240 || height < 240) {
+      return null
+    }
+    return {
+      width: Math.round(width),
+      height: Math.round(height),
+    }
+  } catch {
+    return null
   }
 }
 
@@ -341,4 +364,181 @@ export async function applyResponsiveActionSize(): Promise<void> {
 
 export async function openTableChatAction(): Promise<void> {
   await openOrShowSheetWindow({ view: 'chat' })
+}
+
+export const DICE_3D_POPOVER_WIDTH = 312
+export const DICE_3D_POPOVER_HEIGHT = 304
+
+const DICE_3D_ANCHOR_KEY = 'com.compcon.activemode.dice3d_anchor'
+
+interface StoredDice3DAnchor {
+  left: number
+  top: number
+  width: number
+  height: number
+}
+
+function readStoredDice3DAnchor(): StoredDice3DAnchor | null {
+  try {
+    const raw = sessionStorage.getItem(DICE_3D_ANCHOR_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<StoredDice3DAnchor>
+    if (
+      typeof parsed.left === 'number' &&
+      typeof parsed.top === 'number' &&
+      typeof parsed.width === 'number' &&
+      typeof parsed.height === 'number'
+    ) {
+      return {
+        left: parsed.left,
+        top: parsed.top,
+        width: parsed.width,
+        height: parsed.height,
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return null
+}
+
+function saveStoredDice3DAnchor(anchor: StoredDice3DAnchor | null): void {
+  try {
+    if (!anchor) {
+      sessionStorage.removeItem(DICE_3D_ANCHOR_KEY)
+    } else {
+      sessionStorage.setItem(DICE_3D_ANCHOR_KEY, JSON.stringify(anchor))
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function isRunningInsideDice3DFrame(): boolean {
+  if (typeof window === 'undefined') return false
+  return window.location.pathname.endsWith('/dice3d.html')
+}
+
+function computeBottomRightDice3DRect(vp: ViewportSize): {
+  width: number
+  height: number
+  left: number
+  top: number
+} {
+  const margin = 12
+  const width = Math.min(DICE_3D_POPOVER_WIDTH, Math.max(240, vp.width - margin * 2))
+  const height = Math.min(DICE_3D_POPOVER_HEIGHT, Math.max(220, vp.height - margin * 2))
+  const left = Math.max(margin, vp.width - width - margin)
+  const top = Math.max(margin, vp.height - height - margin)
+  return { width, height, left, top }
+}
+
+/**
+ * Ensures the persistent transparent 3D dice tray iframe (`/dice3d.html`) is mounted
+ * anchored to the bottom-right corner of the Owlbear viewport.
+ * When `visible` is false, opens it at 0×0 so the WebGL canvas stays warm without blocking the map.
+ */
+export async function ensureDice3DPopoverOpen(visible = false): Promise<void> {
+  if (!(await waitForObrReady())) return
+  const verifiedVp = await getVerifiedObrViewport()
+  if (!verifiedVp) {
+    // Avoid anchoring at bogus (0,0)/(12,12) coordinates before the OBR viewport finishes measuring
+    if (!visible) return
+  }
+  const vp = verifiedVp ?? readViewport()
+  const rect = computeBottomRightDice3DRect(vp)
+
+  let isAlreadyOpen = false
+  let existingW: number | undefined
+  try {
+    existingW = await OBR.popover.getWidth(DICE_3D_POPOVER_ID)
+    isAlreadyOpen = typeof existingW === 'number' && existingW >= 0
+  } catch {
+    isAlreadyOpen = false
+  }
+
+  const stored = readStoredDice3DAnchor()
+  const anchorMatches =
+    stored !== null &&
+    Math.abs(stored.left - rect.left) <= 4 &&
+    Math.abs(stored.top - rect.top) <= 4
+
+  if (isAlreadyOpen && anchorMatches) {
+    if (visible && (existingW ?? 0) < 50) {
+      try {
+        await OBR.popover.setWidth(DICE_3D_POPOVER_ID, rect.width)
+        await OBR.popover.setHeight(DICE_3D_POPOVER_ID, rect.height)
+      } catch {
+        // ignore
+      }
+    }
+    return
+  }
+
+  // If the popover exists at a stale anchor (e.g. window resized or old corner) and we are
+  // outside the dice3d frame, close first so MUI Popover recomputes the bottom-right anchor cleanly.
+  if (isAlreadyOpen && !anchorMatches && !isRunningInsideDice3DFrame()) {
+    try {
+      await OBR.popover.close(DICE_3D_POPOVER_ID)
+    } catch {
+      // ignore
+    }
+  }
+
+  try {
+    await OBR.popover.open({
+      id: DICE_3D_POPOVER_ID,
+      url: '/dice3d.html',
+      width: visible ? rect.width : 0,
+      height: visible ? rect.height : 0,
+      anchorReference: 'POSITION',
+      anchorPosition: { left: rect.left, top: rect.top },
+      anchorOrigin: { horizontal: 'LEFT', vertical: 'TOP' },
+      transformOrigin: { horizontal: 'LEFT', vertical: 'TOP' },
+      marginThreshold: 0,
+      disableClickAway: true,
+      hidePaper: true,
+    })
+    saveStoredDice3DAnchor(rect)
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Reveals the persistent 3D dice tray popover (instant resize, no iframe reload).
+ */
+export async function showDice3DPopover(): Promise<void> {
+  await ensureDice3DPopoverOpen(true)
+}
+
+/** Alias kept for compatibility. */
+export async function openDice3DPopover(): Promise<void> {
+  await showDice3DPopover()
+}
+
+/**
+ * Hides the persistent 3D dice tray popover at 0×0 without destroying the WebGL canvas.
+ */
+export async function hideDice3DPopover(): Promise<void> {
+  if (!(await waitForObrReady())) return
+  try {
+    await OBR.popover.setWidth(DICE_3D_POPOVER_ID, 0)
+    await OBR.popover.setHeight(DICE_3D_POPOVER_ID, 0)
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Fully closes and destroys the 3D dice tray popover (used when user disables 3D dice).
+ */
+export async function closeDice3DPopover(): Promise<void> {
+  saveStoredDice3DAnchor(null)
+  if (!(await waitForObrReady())) return
+  try {
+    await OBR.popover.close(DICE_3D_POPOVER_ID)
+  } catch {
+    // ignore
+  }
 }

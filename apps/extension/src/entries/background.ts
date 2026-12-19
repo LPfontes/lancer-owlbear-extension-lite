@@ -3,9 +3,12 @@ import { hydrateNpcSheet, hydratePilotSheet } from '@lancer-lite/engine'
 import {
   applyResponsiveActionSize,
   applyStatusIconsConfigFromMetadata,
+  closeDice3DPopover,
+  ensureDice3DPopoverOpen,
   loadRoomIconsConfig,
   openAppModal,
   openOrShowSheetWindow,
+  showDice3DPopover,
   readTokenBinding,
   reconcileAllSceneTokenStatuses,
   registerObrContextMenus,
@@ -19,6 +22,12 @@ import {
   type TokenTrackerBinding,
 } from '@lancer-lite/obr'
 import { buildCatalogFromLocalCache } from '../lib/lcp/lcpClient.ts'
+import {
+  isDice3DEnabled,
+  savePendingDice3DRoll,
+  subscribeDice3DPreference,
+  subscribeDice3DRolls,
+} from '../lib/dice3d/dice3dStore.ts'
 import { getNpc, getPilot, saveNpc, savePilot } from '../lib/storage/localDb.ts'
 import { getTableChatClient, getTableSyncClient, resolvePlayerIdentity } from '../lib/obr/runtime.ts'
 
@@ -177,6 +186,22 @@ async function bootBackground(): Promise<void> {
 
   await applyResponsiveActionSize()
 
+  // Mantém o iframe transparente de dados 3D persistente (0×0 quando ocioso, expandido na rolagem)
+  if (isDice3DEnabled()) {
+    void ensureDice3DPopoverOpen(false)
+  }
+  subscribeDice3DRolls((ev) => {
+    savePendingDice3DRoll(ev)
+    void showDice3DPopover()
+  })
+  subscribeDice3DPreference((enabled) => {
+    if (enabled) {
+      void ensureDice3DPopoverOpen(false)
+    } else {
+      void closeDice3DPopover()
+    }
+  })
+
   // Carrega configuração visual de ícones de status da sala e observa alterações
   await loadRoomIconsConfig().catch(() => {})
   OBR.room.onMetadataChange((metadata) => {
@@ -189,6 +214,9 @@ async function bootBackground(): Promise<void> {
     if (ready) {
       void statusMarkerService.cleanupLegacyMarkers().catch(() => {})
       void reconcileAllSceneTokenStatuses().catch(() => {})
+      if (isDice3DEnabled()) {
+        void ensureDice3DPopoverOpen(false)
+      }
     }
   })
 

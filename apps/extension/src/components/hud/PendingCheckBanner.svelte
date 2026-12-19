@@ -14,8 +14,15 @@
     type DestroyableTargetOption,
     type PendingResolutionEffect,
   } from '@lancer-lite/engine'
+  import {
+    buildD20VisualDice,
+    emitDice3DRoll,
+    isDice3DEnabled,
+    type VisualDieSpec,
+  } from '../../lib/dice3d/dice3dStore.ts'
 
   interface Props {
+    actorName?: string
     pendingChecks: PendingCheck[]
     currentStructure: number
     maxStructure: number
@@ -48,6 +55,7 @@
   }
 
   let {
+    actorName = 'Mecha',
     pendingChecks,
     currentStructure,
     maxStructure,
@@ -101,6 +109,22 @@
     return Math.floor(Math.random() * 6) + 1
   }
 
+  function emit3DRoll(
+    title: string,
+    dice: VisualDieSpec[],
+    total?: number,
+    isCrit = false
+  ) {
+    if (!isDice3DEnabled() || dice.length === 0) return
+    void emitDice3DRoll({
+      actorName: actorName || 'Mecha',
+      title,
+      total,
+      isCrit,
+      dice,
+    })
+  }
+
   function formatMod(mod: number): string {
     return mod >= 0 ? `+${mod}` : `${mod}`
   }
@@ -136,9 +160,19 @@
     if (check.kind === 'structure') {
       stressOutcome = null
       structureOutcome = rollStructureCheck(currentStructure, maxStructure)
+      emit3DRoll(
+        `Estrutura: ${structureOutcome.title}`,
+        structureOutcome.rolls.map((v) => ({ sides: 6 as const, value: v, role: 'heat' as const })),
+        structureOutcome.lowest
+      )
     } else {
       structureOutcome = null
       stressOutcome = rollStressCheck(currentStress, maxStress)
+      emit3DRoll(
+        `Estresse: ${stressOutcome.title}`,
+        stressOutcome.rolls.map((v) => ({ sides: 6 as const, value: v, role: 'heat' as const })),
+        stressOutcome.lowest
+      )
     }
   }
 
@@ -219,8 +253,10 @@
 
   function handleRollTraumaDie() {
     if (readOnly) return
-    traumaDie = rollD6()
+    const val = rollD6()
+    traumaDie = val
     selectedTargetId = undefined
+    emit3DRoll('Trauma de Sistema (1d6)', [{ sides: 6, value: val, role: 'dmg' }], val)
   }
 
   function handleRollHullCheck() {
@@ -231,6 +267,12 @@
     })
     saveRoll = roll
     hullCheckPassed = roll.total >= 10
+    emit3DRoll(
+      'Teste de Casco (Estrutura)',
+      buildD20VisualDice(roll, 'check'),
+      roll.total,
+      roll.isCrit
+    )
   }
 
   function handleRollEngCheck() {
@@ -244,11 +286,19 @@
     if (engCheckPassed) {
       meltdownDie = undefined
     }
+    emit3DRoll(
+      'Teste de Engenharia (Estresse)',
+      buildD20VisualDice(roll, 'check'),
+      roll.total,
+      roll.isCrit
+    )
   }
 
   function handleRollMeltdownDie() {
     if (readOnly) return
-    meltdownDie = rollD6()
+    const val = rollD6()
+    meltdownDie = val
+    emit3DRoll('Fusão do Reator (1d6)', [{ sides: 6, value: val, role: 'heat' }], val)
   }
 
   function handleApplyCheck() {
@@ -291,6 +341,12 @@
     })
     burnRoll = roll
     burnPassed = roll.total >= 10
+    emit3DRoll(
+      'Engenharia (Queimadura)',
+      buildD20VisualDice(roll, 'check'),
+      roll.total,
+      roll.isCrit
+    )
   }
 
   function handleSkipBurn() {

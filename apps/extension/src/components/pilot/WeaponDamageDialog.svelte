@@ -5,7 +5,9 @@
     type ActiveWeaponView,
     type ConfiguredDamageRollSummary,
     type DamageConfigRow,
+    type DamageType,
   } from '@lancer-lite/engine'
+  import type { ChatDamagePayload } from '@lancer-lite/obr'
   import { buildDamageVisualDice, type VisualDieSpec } from '../../lib/dice3d/dice3dStore.ts'
   import {
     formatDamageListPt,
@@ -25,6 +27,7 @@
       rollBreakdown: string
       isCrit: boolean
       overkillHeat: number
+      damageData?: ChatDamagePayload
       visualDice?: VisualDieSpec[]
     }) => void | Promise<void>
     onClose: () => void
@@ -151,6 +154,16 @@
     return `${label}: ${dicePart}${modStr} = ${line.total}`
   }
 
+  function normalizeDamageType(rawType: string): DamageType {
+    const clean = rawType.trim().toLowerCase()
+    if (clean === 'energy' || clean === 'energia') return 'Energy'
+    if (clean === 'explosive' || clean === 'explosivo') return 'Explosive'
+    if (clean === 'burn' || clean === 'queimadura') return 'Burn'
+    if (clean === 'heat' || clean === 'calor') return 'Heat'
+    if (clean === 'variable' || clean === 'variável' || clean === 'variavel') return 'Variable'
+    return 'Kinetic'
+  }
+
   async function applyReliableOnMiss() {
     const baseMin = Math.max(0, Math.trunc(Number(config.hasReliable ? config.reliableVal : tagSummary.reliable)))
     if (baseMin <= 0) return
@@ -194,6 +207,11 @@
         rollBreakdown: detail,
         isCrit: false,
         overkillHeat: 0,
+        damageData: {
+          lines: [{ amount: finalDmg, type: normalizeDamageType(baseDamages[0]?.type || 'Kinetic') }],
+          ap: config.ap,
+          paracausal: config.paracausal,
+        },
       })
     }
   }
@@ -210,6 +228,9 @@
     const titlePrefix = config.isCrit ? 'Dano (CRÍTICO)' : 'Dano'
 
     if (onPublishRoll) {
+      const damageLines = summary.lines
+        .filter((l) => l.total > 0)
+        .map((l) => ({ amount: l.total, type: normalizeDamageType(l.type) }))
       await onPublishRoll({
         category: 'damage',
         title: `${titlePrefix}: ${weapon.name}`,
@@ -218,6 +239,14 @@
         rollBreakdown: detail,
         isCrit: config.isCrit,
         overkillHeat: summary.totalOverkillHeat,
+        damageData:
+          damageLines.length > 0
+            ? {
+                lines: damageLines,
+                ap: config.ap,
+                paracausal: config.paracausal,
+              }
+            : undefined,
         visualDice: buildDamageVisualDice(summary.lines),
       })
     }

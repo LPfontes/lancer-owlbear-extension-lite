@@ -56,6 +56,7 @@
   } from '@lancer-lite/engine'
   import {
     syncTokenTrackerStats,
+    type ChatDamagePayload,
     type TableSyncClient,
   } from '@lancer-lite/obr'
   import { resolveLcpForSheet } from '../../lib/lcp/lcpClient.ts'
@@ -82,6 +83,7 @@
   import StatusConditionsGrid from '../hud/StatusConditionsGrid.svelte'
   import PendingCheckBanner from '../hud/PendingCheckBanner.svelte'
   import StabilizePicker from '../hud/StabilizePicker.svelte'
+  import TagChip from '../hud/TagChip.svelte'
   import WeaponActionConfirmDialog from './WeaponActionConfirmDialog.svelte'
   import WeaponAttackDialog from './WeaponAttackDialog.svelte'
   import D20RollDialog, { type GenericD20RollConfig } from './D20RollDialog.svelte'
@@ -178,7 +180,6 @@
   function toggleSection(key: PilotSectionKey) {
     openSections = { ...openSections, [key]: !openSections[key] }
   }
-  let accDiff = $state(0)
   let statusNotice = $state('')
   let stabilizePickerOpen = $state(false)
   let burnPromptOpen = $state(false)
@@ -801,11 +802,10 @@
       return
     }
     const auto = statusEval.autoDifficulty('check')
-    const net = accDiff - auto.difficulty
     const res = rollLancerD20({
       modifier: mod,
-      accuracy: net > 0 ? net : 0,
-      difficulty: net < 0 ? Math.abs(net) : 0,
+      accuracy: 0,
+      difficulty: auto.difficulty,
     })
     const autoNote = auto.reasons.length > 0 ? ` [${auto.reasons.join(', ')}]` : ''
     const detail = `${formatD20Detail(res)}${autoNote}`
@@ -985,6 +985,7 @@
     rollBreakdown: string
     isCrit: boolean
     overkillHeat: number
+    damageData?: ChatDamagePayload
     visualDice?: VisualDieSpec[]
   }) {
     if (!pilot) return
@@ -1001,6 +1002,7 @@
       rollBreakdown: payload.rollBreakdown,
       isCrit: payload.isCrit,
       actorName: pilot.callsign,
+      damageData: payload.damageData,
       visualDice: payload.visualDice,
     })
     statusNotice = `${payload.title}: ${payload.rollTotal}${payload.overkillHeat > 0 ? ` (+${payload.overkillHeat} Calor)` : ''}`
@@ -1326,7 +1328,6 @@
         baseModifier: opts.baseModifier,
         category: opts.category,
         dieRole: opts.dieRole,
-        initialAccDiff: accDiff,
         accentTone: 'quick',
         dropsHidden: opts.dropsHidden,
         spendAction: {
@@ -1436,11 +1437,10 @@
   async function executeImprovisedAttack() {
     if (!canImprovised || !pilot) return
     const auto = statusEval.autoDifficulty('melee')
-    const net = accDiff - auto.difficulty
     const atk = rollLancerD20({
       modifier: pilot.grit,
-      accuracy: net > 0 ? net : 0,
-      difficulty: net < 0 ? Math.abs(net) : 0,
+      accuracy: 0,
+      difficulty: auto.difficulty,
     })
     const dmg = rollDamageExpression('1d6', { crit: atk.isCrit })
     syncEconomy(spendEconomyAction(combat.economy, 'act_improvised_attack', 'full'))
@@ -1471,11 +1471,10 @@
   async function executeSkillCheckAction() {
     if (!canSkillCheck || !pilot) return
     const auto = statusEval.autoDifficulty('check')
-    const net = accDiff - auto.difficulty
     const res = rollLancerD20({
       modifier: pilot.grit,
-      accuracy: net > 0 ? net : 0,
-      difficulty: net < 0 ? Math.abs(net) : 0,
+      accuracy: 0,
+      difficulty: auto.difficulty,
     })
     syncEconomy(spendEconomyAction(combat.economy, 'act_skill_check', 'full'))
     scheduleSave()
@@ -1609,8 +1608,8 @@
       category: kind === 'structure' ? 'structure' : 'heat',
       title,
       detail,
+      rollTotal: rolls.length > 0 ? Math.min(...rolls) : undefined,
       actorName: pilot.callsign,
-      visualDice: rolls.map((v) => ({ sides: 6 as const, value: v, role: 'heat' as const })),
     })
   }
 
@@ -1808,12 +1807,6 @@
       <section class="actions-strip">
         <div class="actions-header">
           <span class="actions-overline">AÇÕES</span>
-          <div class="acc-control">
-            <span class="acc-lbl">P/Dif</span>
-            <button type="button" class="btn btn-xs mono" onclick={() => (accDiff = Math.max(-6, accDiff - 1))}>-</button>
-            <span class="mono acc-val">{accDiff > 0 ? `+${accDiff}` : accDiff}</span>
-            <button type="button" class="btn btn-xs mono" onclick={() => (accDiff = Math.min(6, accDiff + 1))}>+</button>
-          </div>
         </div>
 
         <div class="action-tiles-row">
@@ -1865,7 +1858,7 @@
             onclick={() => toggleQuickSlot(1)}
           >
             <svg viewBox="0 0 24 24" class="tile-svg">
-              <path d="M12 2L21 7V17L12 22L3 17V7L12 2M12 4.3L5 8.2V15.8L12 19.7L19 15.8V8.2L12 4.3M12 6.5V17.5L17 14.6V9.4L12 6.5Z" />
+              <path d="M12 2L21 7V17L12 22L3 17V7L12 2M12 4.3L5 8.2V15.8L12 19.7L19 15.8V8.2L12 4.3M12 6.5L7 9.4V14.6L12 17.5V6.5Z" />
             </svg>
           </button>
 
@@ -2817,14 +2810,6 @@
                                 >
                                   Dano
                                 </button>
-                                <button
-                                  type="button"
-                                  class="btn btn-xs"
-                                  disabled={destroyed}
-                                  onclick={() => openWeaponDamageModal(w, flatIndex, true)}
-                                >
-                                  Crít.
-                                </button>
                               {/if}
                               {#if w.effect}
                                 <button
@@ -2845,7 +2830,7 @@
                         {#if w.tags.length > 0 || wLim || wTagInfo.dangerZone}
                           <div class="tags-row">
                             {#each w.tags as tag, tIdx (tIdx)}
-                              <span class="tag-chip">{tag.name}</span>
+                              <TagChip {tag} />
                             {/each}
                             {#if wLim}
                               <div class="hex-uses-bar" title={`Usos disponíveis: ${wLim.remaining}/${wLim.max}`}>
@@ -3097,6 +3082,13 @@
                     {/if}
                   </div>
                 </div>
+                {#if sys.tags.length > 0}
+                  <div class="tags-row">
+                    {#each sys.tags as tag, tIdx (tIdx)}
+                      <TagChip {tag} />
+                    {/each}
+                  </div>
+                {/if}
                 {#if sys.effect && expandedDescriptions[sysKey]}
                   <div class="item-desc">{sys.effect}</div>
                 {/if}
@@ -3275,6 +3267,7 @@
     </div>
 
     <PendingCheckBanner
+      actorName={pilot.callsign}
       pendingChecks={combat.pendingChecks ?? []}
       currentStructure={combat.structure}
       maxStructure={pilot.vitals.maxStructure}
@@ -3584,25 +3577,6 @@
     padding: 0 1px;
   }
 
-  .acc-control {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-  }
-
-  .acc-lbl {
-    font-size: 11px;
-    color: var(--subtle);
-    font-weight: 600;
-  }
-
-  .acc-val {
-    min-width: 24px;
-    text-align: center;
-    font-weight: 800;
-    color: var(--text);
-  }
-
   .notice-strip {
     flex-shrink: 0;
     display: flex;
@@ -3631,7 +3605,7 @@
     color: var(--subtle);
     font-size: 14px;
     line-height: 1;
-    padding: 0 3px;
+    padding: 0 4px;
   }
 
   .notice-close:hover {
@@ -3641,7 +3615,7 @@
   .accordion-stack {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 8px;
   }
 
   .acc-section {
@@ -3659,7 +3633,7 @@
     border: 1px solid var(--panel-border);
     border-radius: 0;
     color: var(--text);
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.04em;
@@ -3675,7 +3649,7 @@
   .acc-toggle.active {
     background: var(--panel);
     border-color: var(--accent);
-    border-left: 3px solid var(--primary);
+    
     color: var(--stark);
   }
 
@@ -3691,7 +3665,7 @@
   .acc-body {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 10px;
     padding-top: 6px;
   }
 
@@ -3986,12 +3960,6 @@
     flex-wrap: wrap;
   }
 
-  .tag-chip {
-    font-size: 10px;
-    padding: 1px 5px;
-    border: 1px solid var(--panel-border);
-    color: var(--text);
-  }
 
   .hex-uses-bar {
     display: inline-flex;
@@ -4188,7 +4156,7 @@
     padding: 5px 8px;
     background: var(--surface);
     border-bottom: 1px solid var(--panel-border);
-    border-left: 3px solid var(--primary);
+    
   }
 
   .mount-title {
@@ -4365,10 +4333,10 @@
   }
 
   .weapon-body {
-    padding: 7px 9px;
+    padding: 8px 10px;
     display: flex;
     flex-direction: column;
-    gap: 5px;
+    gap: 8px;
   }
 
   .weapon-info {
@@ -4383,9 +4351,9 @@
 
   .state-badge {
     margin-left: 6px;
-    font-size: 9px;
+    font-size: 12px;
     font-weight: 800;
-    padding: 1px 5px;
+    padding: 2px 6px;
     letter-spacing: 0.06em;
     border: 1px solid currentColor;
     vertical-align: middle;

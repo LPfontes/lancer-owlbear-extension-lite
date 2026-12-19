@@ -608,7 +608,7 @@
     gap: 6px;
     padding: 4px 7px;
     background: var(--bg);
-    border-left: 3px solid var(--primary);
+    
   }
 
   .adc-badge {

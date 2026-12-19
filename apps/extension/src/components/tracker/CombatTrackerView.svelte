@@ -3,11 +3,8 @@
     hydrateEncounterData,
     hydrateNpcSheet,
     hydratePilotSheet,
-    previewCombatDamage,
-    type DamageType,
   } from '@lancer-lite/engine'
   import {
-    syncTokenTrackerStats,
     type CombatantTrackerItem,
     type SyncedTrackerSnapshot,
     type TableSyncClient,
@@ -34,11 +31,6 @@
 
   let selectedAddId = $state('')
   let showAddDrawer = $state(false)
-  let damageTargetId = $state<string | null>(null)
-  let dmgAmount = $state(4)
-  let dmgType = $state<DamageType>('Kinetic')
-  let dmgAp = $state(false)
-  let dmgResistant = $state(false)
 
   let activeCombatants = $derived(
     (tracker?.combatants ?? []).filter((c) => !c.reinforcement)
@@ -46,39 +38,6 @@
   let reinforcements = $derived(
     (tracker?.combatants ?? []).filter((c) => c.reinforcement)
   )
-
-  let damageTarget = $derived(
-    damageTargetId ? (tracker?.combatants.find((c) => c.id === damageTargetId) ?? null) : null
-  )
-
-  let damagePreview = $derived.by(() => {
-    if (!damageTarget) return null
-    return previewCombatDamage(
-      {
-        hp: damageTarget.hp,
-        maxHp: damageTarget.maxHp,
-        overshield: damageTarget.overshield,
-        burn: damageTarget.burn,
-        heat: damageTarget.heat,
-        heatcap: damageTarget.maxHeat,
-        structure: damageTarget.structure,
-        maxStructure: damageTarget.maxStructure,
-        stress: damageTarget.stress,
-        maxStress: damageTarget.maxStress,
-        armor: damageTarget.armor,
-        repairs: 0,
-        maxRepairs: 0,
-      },
-      {
-        amount: Math.max(0, Number(dmgAmount) || 0),
-        type: dmgType,
-        ap: dmgAp,
-        resistant: dmgResistant,
-        exposed: damageTarget.conditions.includes('Exposto') || damageTarget.conditions.includes('Exposed'),
-        shredded: damageTarget.conditions.includes('Retalhado') || damageTarget.conditions.includes('Shredded'),
-      }
-    )
-  })
 
   function ensureSnapshot(): SyncedTrackerSnapshot {
     if (tracker) {
@@ -148,7 +107,6 @@
     if (role !== 'GM') return
     const next = ensureSnapshot()
     next.combatants = next.combatants.filter((c) => c.id !== id)
-    if (damageTargetId === id) damageTargetId = null
     await saveTracker(next)
   }
 
@@ -269,49 +227,6 @@
     showAddDrawer = false
     await saveTracker(next)
   }
-
-  async function applyDamageToTarget() {
-    if (role !== 'GM' || !damageTarget || !damagePreview) return
-    const next = ensureSnapshot()
-    const target = next.combatants.find((c) => c.id === damageTarget.id)
-    if (!target) return
-
-    target.hp = damagePreview.next.hp
-    target.overshield = damagePreview.next.overshield
-    target.burn = damagePreview.next.burn
-    target.heat = damagePreview.next.heat
-    target.structure = damagePreview.next.structure
-    target.stress = damagePreview.next.stress
-    if (target.structure <= 0) target.destroyed = true
-
-    await saveTracker(next)
-    await syncTokenTrackerStats({
-      sheetId: target.sheetId,
-      hp: target.hp,
-      maxHp: target.maxHp,
-      overshield: target.overshield,
-      heat: target.heat,
-      maxHeat: target.maxHeat,
-      speed: 4,
-      maxSpeed: 4,
-      structure: target.structure,
-      maxStructure: target.maxStructure,
-      stress: target.stress,
-      maxStress: target.maxStress,
-      conditions: target.conditions,
-      burn: target.burn,
-      source: 'encounter',
-    })
-
-    await publishCombatChatRoll({
-      category: 'damage',
-      title: `Dano Aplicado: ${target.name}`,
-      detail: `${dmgAmount} ${dmgType}${dmgAp ? ' (PA)' : ''} → ${damagePreview.effectiveAmount} efetivo (PV ${target.hp}/${target.maxHp}, Est ${target.structure}/${target.maxStructure})`,
-      actorName: 'GM',
-    })
-
-    damageTargetId = null
-  }
 </script>
 
 <div class="tracker-wrap">
@@ -373,39 +288,6 @@
     </div>
   {/if}
 
-  {#if damageTarget && damagePreview}
-    <section class="damage-drawer">
-      <div class="dmg-head">
-        <strong>Aplicar Dano em {damageTarget.name}</strong>
-        <button type="button" class="btn btn-xs" onclick={() => (damageTargetId = null)}>Fechar</button>
-      </div>
-      <div class="dmg-controls">
-        <input type="number" min="0" class="input dmg-num mono" bind:value={dmgAmount} />
-        <select class="input dmg-sel" bind:value={dmgType}>
-          <option value="Kinetic">Cinético</option>
-          <option value="Explosive">Explosivo</option>
-          <option value="Energy">Energia</option>
-          <option value="Burn">Queimadura</option>
-          <option value="Heat">Calor</option>
-        </select>
-        <label class="chk"><input type="checkbox" bind:checked={dmgAp} /> PA</label>
-        <label class="chk"><input type="checkbox" bind:checked={dmgResistant} /> Resist.</label>
-      </div>
-      <div class="dmg-preview mono">
-        Efetivo: {damagePreview.effectiveAmount} · PV {damageTarget.hp} → {damagePreview.next.hp}
-        {#if damagePreview.structureLost > 0}
-          · <span class="warn">+{damagePreview.structureLost} Teste(s) Estrutura</span>
-        {/if}
-        {#if damagePreview.stressLost > 0}
-          · <span class="warn">+{damagePreview.stressLost} Teste(s) Estresse</span>
-        {/if}
-      </div>
-      <button type="button" class="btn btn-primary btn-xs" onclick={() => void applyDamageToTarget()}>
-        Confirmar Dano
-      </button>
-    </section>
-  {/if}
-
   <main class="combatant-list">
     {#if activeCombatants.length === 0}
       <div class="empty-box">
@@ -462,9 +344,6 @@
                 onclick={() => void toggleActed(c.id)}
               >
                 {c.acted ? 'Agiu' : `Ativar (${c.activationsLeft})`}
-              </button>
-              <button type="button" class="btn btn-xs" onclick={() => (damageTargetId = c.id)}>
-                Dano
               </button>
               <button type="button" class="btn btn-xs" onclick={() => void removeCombatant(c.id)}>
                 ×
@@ -550,60 +429,15 @@
     flex-wrap: wrap;
   }
 
-  .add-drawer,
-  .damage-drawer {
+  .add-drawer {
     padding: 8px 10px;
     background: var(--panel);
     border-bottom: 1px solid var(--panel-border);
     display: flex;
-    flex-direction: column;
-    gap: 6px;
-    flex-shrink: 0;
-  }
-
-  .add-drawer {
     flex-direction: row;
     align-items: center;
-  }
-
-  .dmg-head {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    font-size: 12px;
-  }
-
-  .dmg-controls {
-    display: flex;
     gap: 6px;
-    align-items: center;
-    flex-wrap: wrap;
-  }
-
-  .dmg-num {
-    width: 70px;
-  }
-
-  .dmg-sel {
-    width: 130px;
-  }
-
-  .chk {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    font-size: 12px;
-    color: var(--text);
-  }
-
-  .dmg-preview {
-    font-size: 12px;
-    color: var(--stark);
-  }
-
-  .warn {
-    color: var(--warning);
-    font-weight: 700;
+    flex-shrink: 0;
   }
 
   .combatant-list {

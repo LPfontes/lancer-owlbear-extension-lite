@@ -3,6 +3,7 @@ import {
   createChatMessage,
   TableChatClient,
   TableSyncClient,
+  type ChatDamagePayload,
   type TableChatCategory,
   type TableChatMessage,
 } from '@lancer-lite/obr'
@@ -89,6 +90,7 @@ export async function publishCombatChatRoll(input: {
   isCrit?: boolean
   actorName?: string
   whisperTo?: 'GM'
+  damageData?: ChatDamagePayload
   visualDice?: VisualDieSpec[]
 }): Promise<TableChatMessage> {
   const idInfo = cachedIdentity.ready ? cachedIdentity : await resolvePlayerIdentity()
@@ -107,6 +109,7 @@ export async function publishCombatChatRoll(input: {
     isCrit: input.isCrit,
     actorName: input.actorName,
     whisperTo: input.whisperTo,
+    damageData: input.damageData,
   })
   if (input.visualDice && input.visualDice.length > 0 && !input.whisperTo && isDice3DEnabled()) {
     void emitDice3DRoll({

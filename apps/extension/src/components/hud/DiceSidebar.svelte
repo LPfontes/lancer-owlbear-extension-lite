@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { rollDamageExpression, rollLancerD20 } from '@lancer-lite/engine'
+  import { rollDamageExpression, rollLancerD20, type DamageType } from '@lancer-lite/engine'
+  import { localizeDamageType } from '../../lib/lancerTerms.ts'
   import {
     DICE_THEMES,
     DICE_THEME_ORDER,
@@ -15,13 +16,26 @@
 
   export type DicePoolCounts = Record<SupportedDieSides, number>
 
+  export type ManualRollType =
+    | 'roll'
+    | 'attack'
+    | 'check'
+    | 'damage:Kinetic'
+    | 'damage:Energy'
+    | 'damage:Explosive'
+    | 'damage:Burn'
+    | 'damage:Heat'
+    | 'structure'
+    | 'heat'
+
   export interface ManualRollPayload {
     title: string
     detail: string
     total: number
     isCrit: boolean
     hidden: boolean
-    category: 'check' | 'roll'
+    category: 'roll' | 'attack' | 'check' | 'damage' | 'structure' | 'heat'
+    damageType?: DamageType
     visualDice: VisualDieSpec[]
   }
 
@@ -31,6 +45,7 @@
     counts: DicePoolCounts
     bonus: number
     accDiff: number
+    rollType?: ManualRollType
   }
 
   interface Props {
@@ -134,16 +149,52 @@
     accDiff = 0
   }
 
-  function executePool(c: DicePoolCounts, b: number, ad: number, recordHistory: boolean) {
+  function resolveManualRollMeta(rollType: ManualRollType): {
+    category: ManualRollPayload['category']
+    damageType?: DamageType
+    titlePrefix: string
+    shortTag?: string
+  } {
+    if (rollType.startsWith('damage:')) {
+      const damageType = rollType.slice('damage:'.length) as DamageType
+      const localized = localizeDamageType(damageType)
+      return {
+        category: 'damage',
+        damageType,
+        titlePrefix: `Dano ${localized}`,
+        shortTag: localized,
+      }
+    }
+    switch (rollType) {
+      case 'attack':
+        return { category: 'attack', titlePrefix: 'Ataque' }
+      case 'check':
+        return { category: 'check', titlePrefix: 'Teste' }
+      case 'structure':
+        return { category: 'structure', titlePrefix: 'Estrutura' }
+      case 'heat':
+        return { category: 'heat', titlePrefix: 'Calor' }
+      default:
+        return { category: 'roll', titlePrefix: 'Rolagem' }
+    }
+  }
+
+  function executePool(
+    c: DicePoolCounts,
+    b: number,
+    ad: number,
+    recordHistory: boolean,
+    rollType: ManualRollType = 'roll'
+  ) {
     const countTotal = DIE_ORDER.reduce((sum, s) => sum + (c[s] ?? 0), 0)
     if (countTotal === 0) return
 
     const label = formatPoolLabel(c, b, ad)
+    const meta = resolveManualRollMeta(rollType)
     const visualDice: VisualDieSpec[] = []
     const rollParts: string[] = []
     let diceSum = 0
     let isCrit = false
-    let category: 'check' | 'roll' = 'roll'
 
     // If rolling a single d20 (plus optional acc/diff), use official LANCER d20 resolver
     const onlyOneD20 =
@@ -151,7 +202,6 @@
       DIE_ORDER.every((s) => s === 20 || (c[s] ?? 0) === 0)
 
     if (onlyOneD20) {
-      category = 'check'
       const res = rollLancerD20({
         modifier: b,
         accuracy: ad > 0 ? ad : 0,
@@ -218,38 +268,42 @@
       }
     }
 
+    const histLabel = rollType === 'roll' ? label : `${meta.titlePrefix} · ${label}`
     if (recordHistory) {
       const entry: RecentManualRoll = {
         id: `hist_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        label,
+        label: histLabel,
         counts: { ...c },
         bonus: b,
         accDiff: ad,
+        rollType,
       }
-      const deduped = history.filter((h) => h.label !== label)
+      const deduped = history.filter((h) => h.label !== histLabel)
       saveHistory([entry, ...deduped])
     }
 
     clearSelection()
     activeMenu = null
 
+    const typeSuffix = meta.shortTag ? ` · ${meta.shortTag}` : ''
     void onRoll({
-      title: `Rolagem ${label}`,
-      detail: `${rollParts.join(' ')} (${label})`,
+      title: `${meta.titlePrefix} · ${label}`,
+      detail: `${rollParts.join(' ')}${typeSuffix} (${label})`,
       total: diceSum,
       isCrit,
       hidden: hiddenRoll,
-      category,
+      category: meta.category,
+      damageType: meta.damageType,
       visualDice,
     })
   }
 
-  export function rollSelected() {
-    executePool(counts, bonus, accDiff, true)
+  export function rollSelected(rollType: ManualRollType = 'roll') {
+    executePool(counts, bonus, accDiff, true, rollType)
   }
 
   function rerollFromHistory(item: RecentManualRoll) {
-    executePool(item.counts, item.bonus, item.accDiff, false)
+    executePool(item.counts, item.bonus, item.accDiff, false, item.rollType ?? 'roll')
   }
 </script>
 

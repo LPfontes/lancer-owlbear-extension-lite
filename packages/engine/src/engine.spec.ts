@@ -158,6 +158,7 @@ describe('@lancer-lite/engine', () => {
     expect(sheet.combatStats.speed).toBe(5) // 4 + floor(2/2)
     expect(sheet.weapons[0].name).toBe('Rifle de Assalto')
     expect(sheet.weapons[0].tags[0].name).toBe('Confiável 2')
+    expect(sheet.weapons[0].tags[0].description).toContain('2')
   })
 
   it('extrai ações Invade, Quick Tech e Full Tech de sistemas equipados no piloto', () => {

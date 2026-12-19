@@ -707,7 +707,6 @@
 
   /* Cover bar */
   .cover-box {
-    border: 1px solid var(--panel-border);
     background: var(--bg);
     padding: 4px 6px 6px;
     display: flex;
@@ -798,7 +797,6 @@
   .lancer-hud-body {
     position: relative;
     background: var(--bg);
-    border: 1px solid var(--panel-border);
     padding: 10px;
     display: flex;
     flex-direction: column;

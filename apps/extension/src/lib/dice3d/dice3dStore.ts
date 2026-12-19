@@ -96,6 +96,8 @@ export interface Dice3DRollEvent {
 
 const STORAGE_KEY_DICE_3D = 'lancer_lite_dice3d_enabled'
 const STORAGE_KEY_DICE_THEME = 'lancer_lite_dice3d_theme'
+const STORAGE_KEY_DICE_PENDING = 'lancer_lite_dice3d_pending_roll'
+const PENDING_ROLL_TTL_MS = 4500
 const MAX_VISUAL_DICE = 12
 const TAB_ID = `d3d_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
 
@@ -121,11 +123,48 @@ export function setDice3DEnabled(enabled: boolean): void {
     // ignore storage quota / private mode
   }
   for (const cb of prefListeners) cb(enabled)
+  startDice3DListener()
+  if (localChannel) {
+    try {
+      localChannel.postMessage({ kind: 'dice3d_pref', senderTabId: TAB_ID, enabled })
+    } catch {
+      // ignore
+    }
+  }
 }
 
 export function subscribeDice3DPreference(cb: (enabled: boolean) => void): () => void {
+  startDice3DListener()
   prefListeners.add(cb)
   return () => prefListeners.delete(cb)
+}
+
+export function savePendingDice3DRoll(event: Dice3DRollEvent): void {
+  try {
+    localStorage.setItem(STORAGE_KEY_DICE_PENDING, JSON.stringify(event))
+  } catch {
+    // ignore
+  }
+}
+
+export function consumePendingDice3DRoll(): Dice3DRollEvent | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_DICE_PENDING)
+    if (!raw) return null
+    localStorage.removeItem(STORAGE_KEY_DICE_PENDING)
+    const parsed = JSON.parse(raw) as Dice3DRollEvent | null
+    if (!parsed || !parsed.id || !Array.isArray(parsed.dice) || parsed.dice.length === 0) {
+      return null
+    }
+    if (Date.now() - (parsed.timestamp || 0) > PENDING_ROLL_TTL_MS) {
+      return null
+    }
+    if (seenIds.has(parsed.id)) return null
+    seenIds.add(parsed.id)
+    return parsed
+  } catch {
+    return null
+  }
 }
 
 export function getDice3DTheme(): DiceThemeId {
@@ -175,9 +214,17 @@ export function startDice3DListener(): void {
     try {
       localChannel = new BroadcastChannel(LOCAL_IPC_CHANNEL)
       localChannel.addEventListener('message', (ev) => {
-        const data = ev.data as { kind?: string; senderTabId?: string; event?: Dice3DRollEvent } | null
-        if (data?.kind === 'dice3d' && data.senderTabId !== TAB_ID && data.event) {
+        const data = ev.data as {
+          kind?: string
+          senderTabId?: string
+          event?: Dice3DRollEvent
+          enabled?: boolean
+        } | null
+        if (!data || data.senderTabId === TAB_ID) return
+        if (data.kind === 'dice3d' && data.event) {
           deliverEvent(data.event)
+        } else if (data.kind === 'dice3d_pref' && typeof data.enabled === 'boolean') {
+          for (const cb of prefListeners) cb(data.enabled)
         }
       })
     } catch {
@@ -215,6 +262,7 @@ export async function emitDice3DRoll(input: {
     timestamp: Date.now(),
   }
 
+  savePendingDice3DRoll(event)
   deliverEvent(event)
   startDice3DListener()
 

@@ -55,6 +55,7 @@ export const CHANNEL_DICE_3D = 'com.compcon.activemode.dice3d'
 /** OBR Popover & Modal IDs. */
 export const SHEET_POPOVER_ID = 'com.compcon.activemode.floating'
 export const DRAG_OVERLAY_POPOVER_ID = 'com.compcon.activemode.drag_overlay'
+export const DICE_3D_POPOVER_ID = 'com.compcon.activemode.dice3d_tray'
 export const MODAL_ID = 'com.compcon.activemode.modal'
 
 /** Context menu IDs (compatible with Lancer-Owlbear-Extension). */

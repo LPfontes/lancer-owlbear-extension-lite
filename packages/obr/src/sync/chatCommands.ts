@@ -1,6 +1,17 @@
-import { rollDamageExpression, rollLancerD20 } from '@lancer-lite/engine'
+import { rollDamageExpression, rollLancerD20, type DamageType } from '@lancer-lite/engine'
 
 export type TableChatCategory = 'chat' | 'roll' | 'attack' | 'damage' | 'check' | 'structure' | 'heat' | 'system' | 'whisper'
+
+export interface ChatDamageLine {
+  amount: number
+  type: DamageType
+}
+
+export interface ChatDamagePayload {
+  lines: ChatDamageLine[]
+  ap?: boolean
+  paracausal?: boolean
+}
 
 export interface TableChatMessage {
   id: string
@@ -15,6 +26,7 @@ export interface TableChatMessage {
   isCrit?: boolean
   whisperTo?: 'GM' | string
   actorName?: string
+  damageData?: ChatDamagePayload
   timestamp: number
 }
 
@@ -105,6 +117,7 @@ function evaluateRollCommand(expr: string): ParsedChatCommand {
         detail,
         rollTotal: dmg.total,
         rollBreakdown: detail,
+        damageData: dmg.total > 0 ? { lines: [{ amount: dmg.total, type: 'Kinetic' }] } : undefined,
       },
     }
   }

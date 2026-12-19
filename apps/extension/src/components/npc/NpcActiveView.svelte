@@ -21,6 +21,7 @@
   } from '@lancer-lite/engine'
   import {
     syncTokenTrackerStats,
+    type ChatDamagePayload,
     type TableSyncClient,
   } from '@lancer-lite/obr'
   import { resolveLcpForSheet } from '../../lib/lcp/lcpClient.ts'
@@ -37,6 +38,7 @@
   import MechStatsHud from '../hud/MechStatsHud.svelte'
   import StatusConditionsGrid from '../hud/StatusConditionsGrid.svelte'
   import PendingCheckBanner from '../hud/PendingCheckBanner.svelte'
+  import TagChip from '../hud/TagChip.svelte'
 
   interface Props {
     sheetId: string
@@ -384,6 +386,34 @@
       difficulty: totalAcc < 0 ? Math.abs(totalAcc) : 0,
     })
     const dmg = formatNpcDamage(f)
+    const npcDamageLines = (f.damage ?? [])
+      .map((d) => {
+        const amt = typeof d.val === 'number' ? d.val : Number.parseInt(String(d.val), 10)
+        const cleanType = String(d.type || 'Kinetic').trim().toLowerCase()
+        const type: ChatDamagePayload['lines'][number]['type'] =
+          cleanType === 'energy' || cleanType === 'energia'
+            ? 'Energy'
+            : cleanType === 'explosive' || cleanType === 'explosivo'
+              ? 'Explosive'
+              : cleanType === 'burn' || cleanType === 'queimadura'
+                ? 'Burn'
+                : cleanType === 'heat' || cleanType === 'calor'
+                  ? 'Heat'
+                  : cleanType === 'variable' || cleanType === 'variável'
+                    ? 'Variable'
+                    : 'Kinetic'
+        return Number.isFinite(amt) && amt > 0 ? { amount: amt, type } : null
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null)
+    const npcTags = inspectEquipmentTags(f.tags ?? [])
+    const npcDamageData: ChatDamagePayload | undefined =
+      npcDamageLines.length > 0
+        ? {
+            lines: npcDamageLines,
+            ap: npcTags.ap,
+            paracausal: (f.tags ?? []).some((t) => /paracausal/i.test(t.id) || /paracausal/i.test(t.name)),
+          }
+        : undefined
     const autoNote = auto.reasons.length > 0 ? ` [${auto.reasons.join(', ')}]` : ''
     const detail = `${formatD20Detail(res)}${dmg ? ` · Dano: ${dmg}` : ''}${autoNote}`
     await publishCombatChatRoll({
@@ -394,6 +424,7 @@
       rollBreakdown: detail,
       isCrit: res.isCrit,
       actorName: npc.name,
+      damageData: npcDamageData,
       visualDice: buildD20VisualDice(res, 'd20'),
     })
     notice = `${f.name}: ${res.total}${dmg ? ` (${dmg})` : ''}${autoNote}`
@@ -546,7 +577,7 @@
     kind: PendingCheckKind,
     title: string,
     detail: string,
-    _rolls: number[],
+    rolls: number[],
     effects: PendingResolutionEffect[]
   ) {
     if (readOnly || !npc) return
@@ -566,6 +597,7 @@
       category: kind === 'structure' ? 'structure' : 'heat',
       title,
       detail,
+      rollTotal: rolls.length > 0 ? Math.min(...rolls) : undefined,
       actorName: npc.name,
     })
   }
@@ -850,6 +882,13 @@
                   </button>
                 </div>
               </div>
+              {#if f.tags && f.tags.length > 0}
+                <div class="feat-tags">
+                  {#each f.tags as tag, tIdx (tIdx)}
+                    <TagChip {tag} />
+                  {/each}
+                </div>
+              {/if}
               {#if f.effect}
                 <div class="feat-desc">{f.effect}</div>
               {/if}
@@ -866,6 +905,7 @@
     </div>
 
     <PendingCheckBanner
+      actorName={npc.name}
       pendingChecks={combat.pendingChecks ?? []}
       currentStructure={combat.structure}
       maxStructure={npc.vitals.maxStructure}
@@ -1133,6 +1173,13 @@
     display: flex;
     gap: 4px;
     flex-wrap: wrap;
+  }
+
+  .feat-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    align-items: center;
   }
 
   .feat-desc {
