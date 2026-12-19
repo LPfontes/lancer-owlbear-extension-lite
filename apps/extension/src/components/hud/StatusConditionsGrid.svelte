@@ -310,7 +310,7 @@
   .status-panel {
     display: flex;
     flex-direction: column;
-    gap: 5px;
+    gap: 8px;
   }
 
   .status-overline {
@@ -340,7 +340,7 @@
     justify-content: center;
     gap: 4px;
     min-height: 54px;
-    padding: 6px 4px;
+    padding: 6px 2px;
     background: var(--panel);
     border: 1px solid var(--panel-border);
     color: var(--text);

@@ -963,10 +963,9 @@
   }
 
   .token-hex-container {
-    width: 158px;
-    height: 138px;
+    width: 200px;
+    height: 200px;
     margin-left: 16px;
-    margin-top: 10px;
   }
 
   .token-hex-outer {

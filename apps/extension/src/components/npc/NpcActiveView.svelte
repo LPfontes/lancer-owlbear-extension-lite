@@ -4,9 +4,14 @@
     OVERCHARGE_COSTS,
     activateOverchargeInEconomy,
     addConditionLabel,
+    applyDisengageConditions,
     applyHeatWithRules,
+    applyPrepareInEconomy,
+    applyStabilizeEffects,
+    canTakeEconomyAction,
     createFreshTurnEconomy,
     createTurnEconomyForNextTurn,
+    dropHiddenCondition,
     evaluateStatusEffects,
     hydrateNpcSheet,
     inspectEquipmentTags,
@@ -17,8 +22,10 @@
     rollLancerD20,
     rollStressCheck,
     rollStructureCheck,
+    spendEconomyAction,
     type ActiveNpcFeatureView,
     type ActiveNpcSheet,
+    type CombatActionKey,
     type CombatVitalState,
     type DamageResolutionResult,
     type ExtendedTurnEconomy,
@@ -63,8 +70,9 @@
   let storedRecord = $state.raw<StoredNpcRecord | null>(null)
   let rawNpc = $state.raw<Record<string, unknown> | null>(null)
   let npc = $state<ActiveNpcSheet | null>(null)
-  type NpcSectionKey = 'weapons' | 'systems' | 'traits' | 'conditions' | 'checks'
+  type NpcSectionKey = 'actions' | 'weapons' | 'systems' | 'traits' | 'conditions' | 'checks'
   let openSections = $state<Record<NpcSectionKey, boolean>>({
+    actions: false,
     weapons: true,
     systems: true,
     traits: false,
@@ -793,6 +801,285 @@
     }
     await finalizeNpcEndTurn()
   }
+
+  function npcEconomy(): ExtendedTurnEconomy {
+    return normalizeTurnEconomy(combat.economy ?? createFreshTurnEconomy())
+  }
+
+  function checkNpcActionGate(
+    actionId: string,
+    actionKey: CombatActionKey,
+    activation: 'quick' | 'full' | 'protocol' | 'reaction' | 'overcharge' | 'free'
+  ): { allowed: boolean; reason?: string } {
+    if (readOnly) return { allowed: false, reason: 'Modo somente leitura' }
+    const statusGate = statusEval.canPerform(actionKey)
+    if (!statusGate.allowed) return statusGate
+    const ecoGate = canTakeEconomyAction(npcEconomy(), actionId, activation)
+    if (!ecoGate.allowed) return ecoGate
+    return { allowed: true }
+  }
+
+  async function sendNpcActionToChat(
+    title: string,
+    detail: string,
+    category: 'system' | 'attack' | 'heat' = 'system'
+  ) {
+    if (!npc) return
+    await publishCombatChatRoll({
+      category,
+      title,
+      detail,
+      actorName: npc.name,
+    })
+    notice = `${title} enviado ao chat.`
+  }
+
+  let canBoost = $derived(checkNpcActionGate('act_boost', 'boost', 'quick').allowed)
+  let canGrapple = $derived(checkNpcActionGate('act_grapple', 'grapple', 'quick').allowed)
+  let canRam = $derived(checkNpcActionGate('act_ram', 'ram', 'quick').allowed)
+  let canInvade = $derived(checkNpcActionGate('act_invade', 'invade', 'quick').allowed)
+  let canHide = $derived(checkNpcActionGate('act_hide', 'hide', 'quick').allowed)
+  let canSearch = $derived(checkNpcActionGate('act_search', 'search', 'quick').allowed)
+  let canPrepare = $derived(checkNpcActionGate('act_prepare', 'prepare', 'quick').allowed)
+  let canDisengage = $derived(checkNpcActionGate('act_disengage', 'disengage', 'full').allowed)
+  let canStabilize = $derived(checkNpcActionGate('act_stabilize', 'stabilize', 'full').allowed)
+  let canImprovised = $derived(
+    checkNpcActionGate('act_improvised_attack', 'improvised_attack', 'full').allowed
+  )
+  let canSkillCheck = $derived(checkNpcActionGate('act_skill_check', 'skill_check', 'full').allowed)
+  let canFullTech = $derived(checkNpcActionGate('act_full_tech', 'full_tech', 'full').allowed)
+  let canOverwatch = $derived(checkNpcActionGate('act_overwatch', 'overwatch', 'reaction').allowed)
+
+  async function executeNpcBoost() {
+    if (!npc || !canBoost) return
+    syncEconomy(spendEconomyAction(npcEconomy(), 'act_boost', 'quick'))
+    combat.conditions = dropHiddenCondition(combat.conditions).next
+    scheduleSave()
+    await sendNpcActionToChat(
+      'Impulsionar (Ação Rápida)',
+      `${npc.name} move até +${npc.combatStats.speed} espaços adicionais.`
+    )
+    notice = `Impulsionar (+${npc.combatStats.speed} espaços).`
+  }
+
+  async function executeNpcSimpleQuickAction(
+    actionId: string,
+    actionKey: CombatActionKey,
+    name: string,
+    detail: string,
+    onApply?: () => void
+  ) {
+    if (!npc || !checkNpcActionGate(actionId, actionKey, 'quick').allowed) return
+    syncEconomy(spendEconomyAction(npcEconomy(), actionId, 'quick'))
+    onApply?.()
+    scheduleSave()
+    await sendNpcActionToChat(`${name} (Ação Rápida)`, detail)
+    notice = `${name} executado.`
+  }
+
+  async function executeNpcSimpleFullAction(
+    actionId: string,
+    actionKey: CombatActionKey,
+    name: string,
+    detail: string,
+    onApply?: () => void
+  ) {
+    if (!npc || !checkNpcActionGate(actionId, actionKey, 'full').allowed) return
+    syncEconomy(spendEconomyAction(npcEconomy(), actionId, 'full'))
+    onApply?.()
+    scheduleSave()
+    await sendNpcActionToChat(`${name} (Ação Completa)`, detail)
+    notice = `${name} executado.`
+  }
+
+  async function executeNpcGrappleOrRam(kind: 'grapple' | 'ram') {
+    if (!npc) return
+    const actionId = kind === 'grapple' ? 'act_grapple' : 'act_ram'
+    const actionKey: CombatActionKey = kind === 'grapple' ? 'grapple' : 'ram'
+    const gate = checkNpcActionGate(actionId, actionKey, 'quick')
+    if (!gate.allowed) {
+      notice = gate.reason ?? 'Ação indisponível.'
+      return
+    }
+    const auto = statusEval.autoDifficulty('melee')
+    const res = rollLancerD20({
+      modifier: npc.hase.hull,
+      accuracy: 0,
+      difficulty: auto.difficulty,
+    })
+    syncEconomy(spendEconomyAction(npcEconomy(), actionId, 'quick'))
+    combat.conditions = dropHiddenCondition(combat.conditions).next
+    scheduleSave()
+    const autoNote = auto.reasons.length > 0 ? ` [${auto.reasons.join(', ')}]` : ''
+    const name = kind === 'grapple' ? 'Agarrar' : 'Empurrar'
+    const effect =
+      kind === 'grapple'
+        ? 'No acerto: ambos ficam Engajados e o combatente de menor porte fica Imobilizado.'
+        : 'No acerto: empurra o alvo 1 espaço em linha reta e pode derrubá-lo Prostrado.'
+    const detail = `${formatD20Detail(res)}${autoNote} · 1d20 + Casco (${npc.hase.hull}) vs Evasão · ${effect}`
+    await publishCombatChatRoll({
+      category: 'attack',
+      title: `${name} (Ação Rápida)`,
+      detail,
+      rollTotal: res.total,
+      rollBreakdown: detail,
+      isCrit: res.isCrit,
+      actorName: npc.name,
+      visualDice: buildD20VisualDice(res, 'd20'),
+    })
+    notice = `${name}: ${res.total}${autoNote}`
+  }
+
+  async function executeNpcSearch() {
+    if (!npc) return
+    const gate = checkNpcActionGate('act_search', 'search', 'quick')
+    if (!gate.allowed) {
+      notice = gate.reason ?? 'Ação indisponível.'
+      return
+    }
+    const auto = statusEval.autoDifficulty('check')
+    const res = rollLancerD20({
+      modifier: npc.hase.sys,
+      accuracy: 0,
+      difficulty: auto.difficulty,
+    })
+    syncEconomy(spendEconomyAction(npcEconomy(), 'act_search', 'quick'))
+    scheduleSave()
+    const autoNote = auto.reasons.length > 0 ? ` [${auto.reasons.join(', ')}]` : ''
+    const detail = `${formatD20Detail(res)}${autoNote} · Sistemas 1d20 + ${npc.hase.sys} vs Agilidade · Sensores ${npc.combatStats.sensorRange}`
+    await publishCombatChatRoll({
+      category: 'check',
+      title: 'Procurar (Ação Rápida)',
+      detail,
+      rollTotal: res.total,
+      rollBreakdown: detail,
+      isCrit: res.isCrit,
+      actorName: npc.name,
+      visualDice: buildD20VisualDice(res, 'check'),
+    })
+    notice = `Procurar: ${res.total}${autoNote}`
+  }
+
+  async function executeNpcImprovisedAttack() {
+    if (!npc) return
+    const gate = checkNpcActionGate('act_improvised_attack', 'improvised_attack', 'full')
+    if (!gate.allowed) {
+      notice = gate.reason ?? 'Ação indisponível.'
+      return
+    }
+    const auto = statusEval.autoDifficulty('melee')
+    const atk = rollLancerD20({
+      modifier: npc.hase.hull,
+      accuracy: 0,
+      difficulty: auto.difficulty,
+    })
+    const dmg = rollDamageExpression('1d6', { crit: atk.isCrit })
+    syncEconomy(spendEconomyAction(npcEconomy(), 'act_improvised_attack', 'full'))
+    combat.conditions = dropHiddenCondition(combat.conditions).next
+    scheduleSave()
+    const autoNote = auto.reasons.length > 0 ? ` [${auto.reasons.join(', ')}]` : ''
+    const dmgText =
+      atk.isCrit && dmg.rolls.length > dmg.keptRolls.length
+        ? `Crít. [${dmg.rolls.join(', ')}] → ${dmg.total} Cinético (1d6)`
+        : `${dmg.total} Cinético (1d6)`
+    const detail = `${formatD20Detail(atk)}${autoNote} · Dano: ${dmgText}`
+    await publishCombatChatRoll({
+      category: 'attack',
+      title: 'Improvisar Ataque (Ação Completa)',
+      detail,
+      rollTotal: atk.total,
+      rollBreakdown: detail,
+      isCrit: atk.isCrit,
+      actorName: npc.name,
+      visualDice: [
+        ...buildD20VisualDice(atk, 'd20'),
+        ...buildDamageVisualDice([{ formula: '1d6', rolls: dmg.rolls, keptRolls: dmg.keptRolls }], 'dmg'),
+      ],
+    })
+    notice = `Improvisar Ataque: ${atk.total} (Dano ${dmg.total} Cinético)`
+  }
+
+  async function executeNpcSkillCheck() {
+    if (!npc) return
+    const gate = checkNpcActionGate('act_skill_check', 'skill_check', 'full')
+    if (!gate.allowed) {
+      notice = gate.reason ?? 'Ação indisponível.'
+      return
+    }
+    const auto = statusEval.autoDifficulty('check')
+    const res = rollLancerD20({
+      modifier: npc.hase.hull,
+      accuracy: 0,
+      difficulty: auto.difficulty,
+    })
+    syncEconomy(spendEconomyAction(npcEconomy(), 'act_skill_check', 'full'))
+    scheduleSave()
+    const autoNote = auto.reasons.length > 0 ? ` [${auto.reasons.join(', ')}]` : ''
+    const detail = `${formatD20Detail(res)}${autoNote} · 1d20 + Casco (${npc.hase.hull})`
+    await publishCombatChatRoll({
+      category: 'check',
+      title: 'Teste de Perícia (Ação Completa)',
+      detail,
+      rollTotal: res.total,
+      rollBreakdown: detail,
+      isCrit: res.isCrit,
+      actorName: npc.name,
+      visualDice: buildD20VisualDice(res, 'check'),
+    })
+    notice = `Teste de Perícia: ${res.total}${autoNote}`
+  }
+
+  async function executeNpcStabilize() {
+    if (!npc) return
+    const gate = checkNpcActionGate('act_stabilize', 'stabilize', 'full')
+    if (!gate.allowed) {
+      notice = gate.reason ?? 'Ação indisponível.'
+      return
+    }
+    const res = applyStabilizeEffects(
+      {
+        hp: combat.hp,
+        maxHp: npc.vitals.maxHp,
+        heat: combat.heat,
+        burn: combat.burn,
+        repairs: 0,
+        conditions: [...combat.conditions],
+        weaponStates: {},
+      },
+      'cool',
+      'reload'
+    )
+    combat.heat = res.heat
+    combat.conditions = res.conditions
+    combat.recharged = {}
+    syncEconomy(spendEconomyAction(npcEconomy(), 'act_stabilize', 'full'))
+    scheduleSave()
+    await publishCombatChatRoll({
+      category: 'system',
+      title: 'Estabilizar (Ação Completa)',
+      detail: `Armas recarregadas, Calor zerado e Exposto encerrado · ${npc.name}`,
+      actorName: npc.name,
+    })
+    notice = 'Estabilizar: armas recarregadas, Calor zerado e Exposto encerrado.'
+  }
+
+  async function executeNpcOverwatchReaction() {
+    if (!npc) return
+    const gate = checkNpcActionGate('act_overwatch', 'overwatch', 'reaction')
+    if (!gate.allowed) {
+      notice = gate.reason ?? 'Ação indisponível.'
+      return
+    }
+    combat.conditions = dropHiddenCondition(combat.conditions).next
+    syncEconomy(spendEconomyAction(npcEconomy(), 'act_overwatch', 'reaction'))
+    scheduleSave()
+    await sendNpcActionToChat(
+      'Retaliar (Reação)',
+      'Usa Reação para Alvejar um inimigo que iniciou movimento dentro da Ameaça de uma arma.'
+    )
+    notice = 'Retaliar ativado.'
+  }
+
 </script>
 
 <div class="npc-shell">
@@ -1022,6 +1309,396 @@
       </section>
 
       <div class="accordion-stack">
+        <!-- Seção: Ações -->
+        <section class="acc-section">
+          <button
+            type="button"
+            class="acc-toggle"
+            class:active={openSections.actions}
+            aria-expanded={openSections.actions}
+            onclick={() => toggleSection('actions')}
+          >
+            <span>Ações</span>
+            <span class="acc-chevron mono">{openSections.actions ? '▾' : '▸'}</span>
+          </button>
+          {#if openSections.actions}
+            <div class="acc-body">
+              <div class="cc-actions-panel">
+                <div class="act-two-col">
+                  <!-- Coluna Esquerda: Ações Rápidas -->
+                  <div class="act-col">
+                    <!-- Impulsionar -->
+                    <div class="act-pair">
+                      <button
+                        type="button"
+                        class="act-btn act-quick"
+                        class:act-unavailable={!canBoost}
+                        disabled={!canBoost}
+                        title={checkNpcActionGate('act_boost', 'boost', 'quick').reason ?? `Impulsionar (Ação Rápida · +${npc.combatStats.speed} espaços)`}
+                        onclick={() => void executeNpcBoost()}
+                      >
+                        <span class="act-ico-wrap">
+                          <svg viewBox="0 0 24 24" class="act-svg"><path d="M12 2L21 7V17L12 22L3 17V7L12 2M12 4.3L5 8.2V15.8L12 19.7L19 15.8V8.2L12 4.3M12 6.5V17.5L17 14.6V9.4L12 6.5Z" /></svg>
+                          {#if !canBoost}<span class="act-excl" aria-hidden="true">!</span>{/if}
+                        </span>
+                        <span class="act-lbl">Impulsionar</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="act-chat-btn act-chat-quick"
+                        class:act-chat-disabled={!canBoost}
+                        title="Enviar para o chat"
+                        onclick={() => void sendNpcActionToChat('Impulsionar', `Move até +${npc?.combatStats.speed ?? 0} espaços adicionais.`)}
+                      >
+                        <svg viewBox="0 0 24 24" class="act-chat-svg"><path d="M20 2H4C2.9 2 2 2.9 2 4V22L6 18H20C21.1 18 22 17.1 22 16V4C22 2.9 21.1 2 20 2M18 14H6V12H18V14M18 11H6V9H18V11M18 8H6V6H18V8Z" /></svg>
+                      </button>
+                    </div>
+
+                    <!-- Agarrar -->
+                    <div class="act-pair">
+                      <button
+                        type="button"
+                        class="act-btn act-quick"
+                        class:act-unavailable={!canGrapple}
+                        disabled={!canGrapple}
+                        title={checkNpcActionGate('act_grapple', 'grapple', 'quick').reason ?? `Agarrar (Ação Rápida · rola 1d20 + ${npc.hase.hull} vs Evasão)`}
+                        onclick={() => void executeNpcGrappleOrRam('grapple')}
+                      >
+                        <span class="act-ico-wrap">
+                          <svg viewBox="0 0 24 24" class="act-svg"><path d="M12 2L21 7V17L12 22L3 17V7L12 2M12 4.3L5 8.2V15.8L12 19.7L19 15.8V8.2L12 4.3M12 6.5V17.5L17 14.6V9.4L12 6.5Z" /></svg>
+                          {#if !canGrapple}<span class="act-excl" aria-hidden="true">!</span>{/if}
+                        </span>
+                        <span class="act-lbl">Agarrar</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="act-chat-btn act-chat-quick"
+                        class:act-chat-disabled={!canGrapple}
+                        title="Enviar para o chat"
+                        onclick={() => void sendNpcActionToChat('Agarrar', 'Ação Rápida: ataque corpo a corpo (1d20 + Casco) vs Evasão de um alvo adjacente. No acerto, ambos ficam Engajados e o combatente de menor porte fica Imobilizado.', 'attack')}
+                      >
+                        <svg viewBox="0 0 24 24" class="act-chat-svg"><path d="M20 2H4C2.9 2 2 2.9 2 4V22L6 18H20C21.1 18 22 17.1 22 16V4C22 2.9 21.1 2 20 2M18 14H6V12H18V14M18 11H6V9H18V11M18 8H6V6H18V8Z" /></svg>
+                      </button>
+                    </div>
+
+                    <!-- Empurrar -->
+                    <div class="act-pair">
+                      <button
+                        type="button"
+                        class="act-btn act-quick"
+                        class:act-unavailable={!canRam}
+                        disabled={!canRam}
+                        title={checkNpcActionGate('act_ram', 'ram', 'quick').reason ?? `Empurrar (Ação Rápida · rola 1d20 + ${npc.hase.hull} vs Evasão)`}
+                        onclick={() => void executeNpcGrappleOrRam('ram')}
+                      >
+                        <span class="act-ico-wrap">
+                          <svg viewBox="0 0 24 24" class="act-svg"><path d="M12 2L21 7V17L12 22L3 17V7L12 2M12 4.3L5 8.2V15.8L12 19.7L19 15.8V8.2L12 4.3M12 6.5V17.5L17 14.6V9.4L12 6.5Z" /></svg>
+                          {#if !canRam}<span class="act-excl" aria-hidden="true">!</span>{/if}
+                        </span>
+                        <span class="act-lbl">Empurrar</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="act-chat-btn act-chat-quick"
+                        class:act-chat-disabled={!canRam}
+                        title="Enviar para o chat"
+                        onclick={() => void sendNpcActionToChat('Empurrar', 'Ação Rápida: ataque corpo a corpo (1d20 + Casco) vs Evasão de um alvo adjacente para empurrar 1 espaço e deixar Prostrado.', 'attack')}
+                      >
+                        <svg viewBox="0 0 24 24" class="act-chat-svg"><path d="M20 2H4C2.9 2 2 2.9 2 4V22L6 18H20C21.1 18 22 17.1 22 16V4C22 2.9 21.1 2 20 2M18 14H6V12H18V14M18 11H6V9H18V11M18 8H6V6H18V8Z" /></svg>
+                      </button>
+                    </div>
+
+                    <!-- Invadir (Quick Tech) -->
+                    <div class="act-pair">
+                      <button
+                        type="button"
+                        class="act-btn act-quick-tech"
+                        class:act-unavailable={!canInvade}
+                        disabled={!canInvade}
+                        title={checkNpcActionGate('act_invade', 'invade', 'quick').reason ?? `Invadir (Ação Rápida Tec. · Sistemas 1d20 + ${npc.hase.sys})`}
+                        onclick={() => void executeNpcSimpleQuickAction('act_invade', 'invade', 'Invadir', `Ataque Tecnológico contra Defesa Eletrônica dentro dos Sensores (${npc?.combatStats.sensorRange ?? 0}): Sistemas 1d20 + ${npc?.hase.sys ?? 0} · +2 Calor + efeito de invasão.`)}
+                      >
+                        <span class="act-ico-wrap">
+                          <svg xmlns="http://www.w3.org/2000/svg" viewBox="-11.5 780.5 24 24" class="act-svg">
+                            <path d="M-7.15,799.77l-0.26-0.27l-2.09-2.08v-9.85l2.35-2.35h15.3l2.35,2.35v9.85l-2.35,2.35H-7.15z M-6.4,797.95H7.4l1.29-1.28 v-8.34l-1.29-1.28H-6.39l-1.29,1.28v8.34L-6.4,797.95z M-4.84,796.78l-1.29-1.29l2.99-2.99l-2.99-2.99l1.29-1.28l4.28,4.28 L-4.84,796.78z M2.38,796.46l-2.73-7.27l1.7-0.64l2.73,7.27L2.38,796.46z M6.02,796.46l-2.73-7.27l1.7-0.64l2.73,7.27L6.02,796.46z" />
+                          </svg>
+                          {#if !canInvade}<span class="act-excl" aria-hidden="true">!</span>{/if}
+                        </span>
+                        <span class="act-lbl">Invadir</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="act-chat-btn act-chat-quick"
+                        class:act-chat-disabled={!canInvade}
+                        title="Enviar para o chat"
+                        onclick={() => void sendNpcActionToChat('Invadir (Ação Rápida · Tec.)', `Ataque Tecnológico contra Defesa Eletrônica dentro dos Sensores (${npc?.combatStats.sensorRange ?? 0}): Sistemas 1d20 + ${npc?.hase.sys ?? 0} · +2 Calor + efeito de invasão.`, 'attack')}
+                      >
+                        <svg viewBox="0 0 24 24" class="act-chat-svg"><path d="M20 2H4C2.9 2 2 2.9 2 4V22L6 18H20C21.1 18 22 17.1 22 16V4C22 2.9 21.1 2 20 2M18 14H6V12H18V14M18 11H6V9H18V11M18 8H6V6H18V8Z" /></svg>
+                      </button>
+                    </div>
+
+                    <!-- Esconder-se -->
+                    <div class="act-pair">
+                      <button
+                        type="button"
+                        class="act-btn act-quick"
+                        class:act-unavailable={!canHide}
+                        disabled={!canHide}
+                        title={checkNpcActionGate('act_hide', 'hide', 'quick').reason ?? 'Esconder-se (Ação Rápida · aplica condição Escondido)'}
+                        onclick={() => void executeNpcSimpleQuickAction('act_hide', 'hide', 'Esconder-se', 'Fica Escondido fora da linha de visão ou em cobertura pesada.', () => { combat.conditions = addConditionLabel(combat.conditions, 'Escondido') })}
+                      >
+                        <span class="act-ico-wrap">
+                          <svg viewBox="0 0 24 24" class="act-svg"><path d="M12 2L21 7V17L12 22L3 17V7L12 2M12 4.3L5 8.2V15.8L12 19.7L19 15.8V8.2L12 4.3M12 6.5V17.5L17 14.6V9.4L12 6.5Z" /></svg>
+                          {#if !canHide}<span class="act-excl" aria-hidden="true">!</span>{/if}
+                        </span>
+                        <span class="act-lbl">Esconder-se</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="act-chat-btn act-chat-quick"
+                        class:act-chat-disabled={!canHide}
+                        title="Enviar para o chat"
+                        onclick={() => void sendNpcActionToChat('Esconder-se', 'Ação Rápida: adquire o estado Escondido.')}
+                      >
+                        <svg viewBox="0 0 24 24" class="act-chat-svg"><path d="M20 2H4C2.9 2 2 2.9 2 4V22L6 18H20C21.1 18 22 17.1 22 16V4C22 2.9 21.1 2 20 2M18 14H6V12H18V14M18 11H6V9H18V11M18 8H6V6H18V8Z" /></svg>
+                      </button>
+                    </div>
+
+                    <!-- Procurar -->
+                    <div class="act-pair">
+                      <button
+                        type="button"
+                        class="act-btn act-quick"
+                        class:act-unavailable={!canSearch}
+                        disabled={!canSearch}
+                        title={checkNpcActionGate('act_search', 'search', 'quick').reason ?? `Procurar (Ação Rápida · Sistemas 1d20 + ${npc.hase.sys} vs Agilidade)`}
+                        onclick={() => void executeNpcSearch()}
+                      >
+                        <span class="act-ico-wrap">
+                          <svg viewBox="0 0 24 24" class="act-svg"><path d="M12 2L21 7V17L12 22L3 17V7L12 2M12 4.3L5 8.2V15.8L12 19.7L19 15.8V8.2L12 4.3M12 6.5V17.5L17 14.6V9.4L12 6.5Z" /></svg>
+                          {#if !canSearch}<span class="act-excl" aria-hidden="true">!</span>{/if}
+                        </span>
+                        <span class="act-lbl">Procurar</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="act-chat-btn act-chat-quick"
+                        class:act-chat-disabled={!canSearch}
+                        title="Enviar para o chat"
+                        onclick={() => void sendNpcActionToChat('Procurar', `Ação Rápida (Sensores ${npc?.combatStats.sensorRange ?? 0}): teste contestado de Sistemas 1d20 + ${npc?.hase.sys ?? 0} vs Agilidade para revelar alvo Escondido.`)}
+                      >
+                        <svg viewBox="0 0 24 24" class="act-chat-svg"><path d="M20 2H4C2.9 2 2 2.9 2 4V22L6 18H20C21.1 18 22 17.1 22 16V4C22 2.9 21.1 2 20 2M18 14H6V12H18V14M18 11H6V9H18V11M18 8H6V6H18V8Z" /></svg>
+                      </button>
+                    </div>
+
+                    <!-- Preparar -->
+                    <div class="act-pair">
+                      <button
+                        type="button"
+                        class="act-btn act-quick"
+                        class:act-unavailable={!canPrepare}
+                        disabled={!canPrepare}
+                        title={checkNpcActionGate('act_prepare', 'prepare', 'quick').reason ?? 'Preparar (Ação Rápida · consome turno restante para agir como Reação)'}
+                        onclick={() => void executeNpcSimpleQuickAction('act_prepare', 'prepare', 'Preparar', 'Prepara uma Ação Rápida como Reação; turno atual encerrado.', () => { syncEconomy(applyPrepareInEconomy(npcEconomy())) })}
+                      >
+                        <span class="act-ico-wrap">
+                          <svg viewBox="0 0 24 24" class="act-svg"><path d="M12 2L21 7V17L12 22L3 17V7L12 2M12 4.3L5 8.2V15.8L12 19.7L19 15.8V8.2L12 4.3M12 6.5V17.5L17 14.6V9.4L12 6.5Z" /></svg>
+                          {#if !canPrepare}<span class="act-excl" aria-hidden="true">!</span>{/if}
+                        </span>
+                        <span class="act-lbl">Preparar</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="act-chat-btn act-chat-quick"
+                        class:act-chat-disabled={!canPrepare}
+                        title="Enviar para o chat"
+                        onclick={() => void sendNpcActionToChat('Preparar', 'Ação Rápida: prepara uma ação condicional como Reação.')}
+                      >
+                        <svg viewBox="0 0 24 24" class="act-chat-svg"><path d="M20 2H4C2.9 2 2 2.9 2 4V22L6 18H20C21.1 18 22 17.1 22 16V4C22 2.9 21.1 2 20 2M18 14H6V12H18V14M18 11H6V9H18V11M18 8H6V6H18V8Z" /></svg>
+                      </button>
+                    </div>
+
+                  </div>
+
+                  <!-- Coluna Direita: Ações Completas -->
+                  <div class="act-col">
+                    <!-- Desengajar -->
+                    <div class="act-pair">
+                      <button
+                        type="button"
+                        class="act-btn act-full"
+                        class:act-unavailable={!canDisengage}
+                        disabled={!canDisengage}
+                        title={checkNpcActionGate('act_disengage', 'disengage', 'full').reason ?? 'Desengajar (Ação Completa · limpa Engajado e ignora reações de movimento)'}
+                        onclick={() => void executeNpcSimpleFullAction('act_disengage', 'disengage', 'Desengajar', 'Movimento neste turno ignora engajamento e não provoca reações; condição Engajado removida.', () => { combat.conditions = applyDisengageConditions(combat.conditions); syncEconomy(normalizeTurnEconomy({ ...npcEconomy(), disengaged: true })) })}
+                      >
+                        <span class="act-ico-wrap">
+                          <svg viewBox="0 0 24 24" class="act-svg"><path d="M12 2L21 7V17L12 22L3 17V7L12 2M12 4.3L5 8.2V15.8L12 19.7L19 15.8V8.2L12 4.3M12 6.5L17 9.4V14.6L12 17.5L7 14.6V9.4L12 6.5Z" /></svg>
+                          {#if !canDisengage}<span class="act-excl" aria-hidden="true">!</span>{/if}
+                        </span>
+                        <span class="act-lbl">Desengajar</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="act-chat-btn act-chat-full"
+                        class:act-chat-disabled={!canDisengage}
+                        title="Enviar para o chat"
+                        onclick={() => void sendNpcActionToChat('Desengajar', 'Ação Completa: ignora engajamento e reações ao se mover neste turno.')}
+                      >
+                        <svg viewBox="0 0 24 24" class="act-chat-svg"><path d="M20 2H4C2.9 2 2 2.9 2 4V22L6 18H20C21.1 18 22 17.1 22 16V4C22 2.9 21.1 2 20 2M18 14H6V12H18V14M18 11H6V9H18V11M18 8H6V6H18V8Z" /></svg>
+                      </button>
+                    </div>
+
+                    <!-- Estabilizar -->
+                    <div class="act-pair">
+                      <button
+                        type="button"
+                        class="act-btn act-full"
+                        class:act-unavailable={!canStabilize}
+                        disabled={!canStabilize}
+                        title={checkNpcActionGate('act_stabilize', 'stabilize', 'full').reason ?? 'Estabilizar (Ação Completa · recarrega armas, zera Calor e encerra Exposto)'}
+                        onclick={() => void executeNpcStabilize()}
+                      >
+                        <span class="act-ico-wrap">
+                          <svg viewBox="0 0 24 24" class="act-svg"><path d="M12 2L21 7V17L12 22L3 17V7L12 2M12 4.3L5 8.2V15.8L12 19.7L19 15.8V8.2L12 4.3M12 6.5L17 9.4V14.6L12 17.5L7 14.6V9.4L12 6.5Z" /></svg>
+                          {#if !canStabilize}<span class="act-excl" aria-hidden="true">!</span>{/if}
+                        </span>
+                        <span class="act-lbl">Estabilizar</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="act-chat-btn act-chat-full"
+                        class:act-chat-disabled={!canStabilize}
+                        title="Enviar para o chat"
+                        onclick={() => void sendNpcActionToChat('Estabilizar', 'Ação Completa: recarrega todas as armas, zera o Calor e encerra Exposto.')}
+                      >
+                        <svg viewBox="0 0 24 24" class="act-chat-svg"><path d="M20 2H4C2.9 2 2 2.9 2 4V22L6 18H20C21.1 18 22 17.1 22 16V4C22 2.9 21.1 2 20 2M18 14H6V12H18V14M18 11H6V9H18V11M18 8H6V6H18V8Z" /></svg>
+                      </button>
+                    </div>
+
+                    <!-- Improvisar Ataque -->
+                    <div class="act-pair">
+                      <button
+                        type="button"
+                        class="act-btn act-full"
+                        class:act-unavailable={!canImprovised}
+                        disabled={!canImprovised}
+                        title={checkNpcActionGate('act_improvised_attack', 'improvised_attack', 'full').reason ?? `Improvisar Ataque (Ação Completa · rola 1d20 + ${npc.hase.hull} (Casco), dano 1d6 Cinético)`}
+                        onclick={() => void executeNpcImprovisedAttack()}
+                      >
+                        <span class="act-ico-wrap">
+                          <svg viewBox="0 0 24 24" class="act-svg"><path d="M12 2L21 7V17L12 22L3 17V7L12 2M12 4.3L5 8.2V15.8L12 19.7L19 15.8V8.2L12 4.3M12 6.5L17 9.4V14.6L12 17.5L7 14.6V9.4L12 6.5Z" /></svg>
+                          {#if !canImprovised}<span class="act-excl" aria-hidden="true">!</span>{/if}
+                        </span>
+                        <span class="act-lbl">Improvisar Ataque</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="act-chat-btn act-chat-full"
+                        class:act-chat-disabled={!canImprovised}
+                        title="Enviar para o chat"
+                        onclick={() => void sendNpcActionToChat('Improvisar Ataque', 'Ação Completa: ataque corpo a corpo (Ameaça 1, 1d6 Cinético).', 'attack')}
+                      >
+                        <svg viewBox="0 0 24 24" class="act-chat-svg"><path d="M20 2H4C2.9 2 2 2.9 2 4V22L6 18H20C21.1 18 22 17.1 22 16V4C22 2.9 21.1 2 20 2M18 14H6V12H18V14M18 11H6V9H18V11M18 8H6V6H18V8Z" /></svg>
+                      </button>
+                    </div>
+
+                    <!-- Teste de Perícia -->
+                    <div class="act-pair">
+                      <button
+                        type="button"
+                        class="act-btn act-full"
+                        class:act-unavailable={!canSkillCheck}
+                        disabled={!canSkillCheck}
+                        title={checkNpcActionGate('act_skill_check', 'skill_check', 'full').reason ?? `Teste de Perícia (Ação Completa · rola 1d20 + ${npc.hase.hull} (Casco))`}
+                        onclick={() => void executeNpcSkillCheck()}
+                      >
+                        <span class="act-ico-wrap">
+                          <svg viewBox="0 0 24 24" class="act-svg"><path d="M12 2L21 7V17L12 22L3 17V7L12 2M12 4.3L5 8.2V15.8L12 19.7L19 15.8V8.2L12 4.3M12 6.5L17 9.4V14.6L12 17.5L7 14.6V9.4L12 6.5Z" /></svg>
+                          {#if !canSkillCheck}<span class="act-excl" aria-hidden="true">!</span>{/if}
+                        </span>
+                        <span class="act-lbl">Teste de Perícia</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="act-chat-btn act-chat-full"
+                        class:act-chat-disabled={!canSkillCheck}
+                        title="Enviar para o chat"
+                        onclick={() => void sendNpcActionToChat('Teste de Perícia', `Ação Completa: realiza um teste de perícia tático em combate (1d20 + ${npc?.hase.hull ?? 0} (Casco)).`)}
+                      >
+                        <svg viewBox="0 0 24 24" class="act-chat-svg"><path d="M20 2H4C2.9 2 2 2.9 2 4V22L6 18H20C21.1 18 22 17.1 22 16V4C22 2.9 21.1 2 20 2M18 14H6V12H18V14M18 11H6V9H18V11M18 8H6V6H18V8Z" /></svg>
+                      </button>
+                    </div>
+
+                    <!-- Programar Completo (Full Tech) -->
+                    <div class="act-pair">
+                      <button
+                        type="button"
+                        class="act-btn act-full-tech"
+                        class:act-unavailable={!canFullTech}
+                        disabled={!canFullTech}
+                        title={checkNpcActionGate('act_full_tech', 'full_tech', 'full').reason ?? `Programar Completo (Ação Completa Tec. · Sistemas 1d20 + ${npc.hase.sys})`}
+                        onclick={() => void executeNpcSimpleFullAction('act_full_tech', 'full_tech', 'Programar Completo', `Ação Completa Tec. (Sensores ${npc?.combatStats.sensorRange ?? 0}): executa duas ações tecnológicas ou uma Ação Completa Tec.`)}
+                      >
+                        <span class="act-ico-wrap">
+                          <svg xmlns="http://www.w3.org/2000/svg" viewBox="-11.5 780.5 24 24" class="act-svg">
+                            <path d="M-7.15,799.77l-2.35-2.35v-9.85l2.35-2.35h15.3l2.35,2.35v9.85l-2.35,2.35H-7.15z M-4.84,796.78l4.28-4.28l-4.28-4.28 l-1.29,1.28l2.99,2.99l-2.99,2.99L-4.84,796.78z M2.37,796.46l1.71-0.64l-2.73-7.27l-1.71,0.64L2.37,796.46z M6.01,796.46l1.71-0.64 l-2.73-7.27l-1.7,0.64L6.01,796.46z" />
+                          </svg>
+                          {#if !canFullTech}<span class="act-excl" aria-hidden="true">!</span>{/if}
+                        </span>
+                        <span class="act-lbl">Programar Completo</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="act-chat-btn act-chat-full"
+                        class:act-chat-disabled={!canFullTech}
+                        title="Enviar para o chat"
+                        onclick={() => void sendNpcActionToChat('Programar Completo', `Ação Completa Tec. (Sensores ${npc?.combatStats.sensorRange ?? 0}): executa duas ações tecnológicas ou uma Ação Completa Tec.`, 'attack')}
+                      >
+                        <svg viewBox="0 0 24 24" class="act-chat-svg"><path d="M20 2H4C2.9 2 2 2.9 2 4V22L6 18H20C21.1 18 22 17.1 22 16V4C22 2.9 21.1 2 20 2M18 14H6V12H18V14M18 11H6V9H18V11M18 8H6V6H18V8Z" /></svg>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <hr class="act-divider" />
+
+                <!-- Linha inferior: Retaliar -->
+                <div class="act-bottom-grid">
+                  <!-- Retaliar -->
+                  <div class="act-pair">
+                    <button
+                      type="button"
+                      class="act-btn act-reaction"
+                      class:act-unavailable={!canOverwatch}
+                      disabled={!canOverwatch}
+                      title={checkNpcActionGate('act_overwatch', 'overwatch', 'reaction').reason ?? 'Retaliar (Reação · Alvejar inimigo que inicia movimento dentro da Ameaça)'}
+                      onclick={() => void executeNpcOverwatchReaction()}
+                    >
+                      <span class="act-ico-wrap">
+                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="-11.5 780.5 24 24" class="act-svg">
+                          <path d="M1.38,785.95l-0.01,3.98c1.09,0.12,2.16,0.45,3.22,0.97l1.3-1.95l1.45,0.97l-1.25,1.87c0.79,0.53,1.57,1.15,2.35,1.87 l1.28-0.64l0.78,1.56l-2.31,1.15l-0.45-0.44c-1.15-1.15-2.27-2-3.38-2.61c0.31,0.6,0.5,1.27,0.5,1.99c0,2.4-1.96,4.37-4.37,4.37 s-4.37-1.97-4.37-4.37c0-0.72,0.19-1.39,0.5-1.99c-1.1,0.6-2.23,1.46-3.38,2.61l-0.45,0.44l-2.31-1.15l0.78-1.56l1.28,0.64 c0.77-0.72,1.56-1.34,2.35-1.87l-1.25-1.87l1.45-0.97l1.3,1.95c1.06-0.53,2.14-0.86,3.22-0.97l0.01-3.98H1.38z M-1.25,794.68 c0,0.98,0.77,1.75,1.75,1.75s1.75-0.77,1.75-1.75c0-0.97-0.77-1.75-1.75-1.75S-1.25,793.71-1.25,794.68z" />
+                        </svg>
+                        {#if !canOverwatch}<span class="act-excl" aria-hidden="true">!</span>{/if}
+                      </span>
+                      <span class="act-lbl">Retaliar</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="act-chat-btn act-chat-reaction"
+                      class:act-chat-disabled={!canOverwatch}
+                      title="Enviar para o chat"
+                      onclick={() => void sendNpcActionToChat('Retaliar', 'Reação: realiza um Alvejar imediato contra alvo movendo-se dentro da Ameaça.')}
+                    >
+                      <svg viewBox="0 0 24 24" class="act-chat-svg"><path d="M20 2H4C2.9 2 2 2.9 2 4V22L6 18H20C21.1 18 22 17.1 22 16V4C22 2.9 21.1 2 20 2M18 14H6V12H18V14M18 11H6V9H18V11M18 8H6V6H18V8Z" /></svg>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          {/if}
+        </section>
+
         <!-- Seção: Armas -->
         <section class="acc-section">
           <button
@@ -1944,6 +2621,169 @@
     font-size: 12px;
     border: 1px solid var(--panel-border);
     background: var(--surface);
+  }
+
+  /* COMP/CON Actions Panel */
+  .cc-actions-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px;
+    background: var(--surface);
+    border: 1px solid var(--panel-border);
+  }
+
+  .act-divider {
+    border: none;
+    border-top: 1px solid var(--panel-border);
+    margin: 2px 0;
+  }
+
+  .act-two-col {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    align-items: start;
+  }
+
+  .act-col {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    min-width: 0;
+  }
+
+  .act-bottom-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px 8px;
+  }
+
+  .act-pair {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .act-btn {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 28px;
+    padding: 0 7px;
+    border: none;
+    border-radius: 0;
+    color: var(--stark);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    transition: opacity 0.12s ease, background-color 0.12s ease;
+  }
+
+  .act-lbl {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .act-ico-wrap {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+  }
+
+  .act-svg {
+    width: 16px;
+    height: 16px;
+    fill: currentColor;
+  }
+
+  .act-excl {
+    margin-left: -3px;
+    font-size: 12px;
+    font-weight: 900;
+    color: var(--error);
+    line-height: 1;
+  }
+
+  .act-quick,
+  .act-quick-tech {
+    background: var(--action-quick);
+  }
+
+  .act-full,
+  .act-full-tech {
+    background: var(--action-full);
+  }
+
+  .act-reaction {
+    background: var(--action-reaction);
+  }
+
+  .act-btn:hover:not(:disabled) {
+    opacity: 0.9;
+  }
+
+  .act-btn.act-unavailable,
+  .act-btn:disabled {
+    background: var(--panel);
+    border: 1px solid var(--panel-border);
+    color: var(--subtle);
+    opacity: 0.65;
+    cursor: not-allowed;
+  }
+
+  .act-btn.act-unavailable .act-svg {
+    fill: var(--error);
+  }
+
+  .act-chat-btn {
+    width: 28px;
+    height: 28px;
+    margin-left: 4px;
+    padding: 0;
+    border: none;
+    border-radius: 0;
+    background: transparent;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    opacity: 0.7;
+    transition: opacity 0.12s ease, background-color 0.12s ease;
+  }
+
+  .act-chat-btn:hover {
+    opacity: 1;
+    background: var(--surface-hover);
+  }
+
+  .act-chat-svg {
+    width: 15px;
+    height: 15px;
+    fill: currentColor;
+  }
+
+  .act-chat-quick {
+    color: var(--action-quick);
+  }
+
+  .act-chat-full {
+    color: var(--action-full);
+  }
+
+  .act-chat-reaction {
+    color: var(--action-reaction);
+  }
+
+  .act-chat-disabled {
+    color: var(--subtle);
+    opacity: 0.55;
   }
 
   .item-card {
