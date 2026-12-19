@@ -110,7 +110,6 @@
   // --- Import tab state ---
   let importMode = $state<'sharecode' | 'json'>('sharecode')
   let shareInput = $state('')
-  let jsonInput = $state('')
   let importing = $state(false)
   let importError = $state('')
   let importSuccess = $state<ImportSummary | null>(null)
@@ -249,33 +248,23 @@
     }
   }
 
-  async function handleImportJsonText() {
-    if (!jsonInput.trim()) return
-    importing = true
-    importError = ''
-    importSuccess = null
-    try {
-      const parsed = JSON.parse(jsonInput.replace(/^\uFEFF/, '').trim())
-      lastRawPayload = parsed
-      importSuccess = await importCompconJson(parsed)
-      cacheStats = await getLcpCacheStats()
-    } catch (err) {
-      importError = err instanceof Error ? err.message : 'JSON inválido.'
-    } finally {
-      importing = false
-    }
-  }
-
   async function handleJsonFileChange(ev: Event) {
     const input = ev.currentTarget as HTMLInputElement
     const file = input.files?.[0]
     if (!file) return
+    importing = true
+    importError = ''
+    importSuccess = null
     try {
-      jsonInput = await file.text()
-      await handleImportJsonText()
-    } catch {
-      importError = 'Falha ao ler arquivo JSON.'
+      const text = await file.text()
+      const parsed = JSON.parse(text.replace(/^\uFEFF/, '').trim())
+      lastRawPayload = parsed
+      importSuccess = await importCompconJson(parsed)
+      cacheStats = await getLcpCacheStats()
+    } catch (err) {
+      importError = err instanceof Error ? err.message : 'Falha ao ler arquivo JSON.'
     } finally {
+      importing = false
       input.value = ''
     }
   }
@@ -615,24 +604,16 @@
           </button>
         {:else}
           <label class="field-label" for="json-file">Arquivo .json exportado do COMP/CON</label>
-          <input id="json-file" type="file" accept=".json,application/json" onchange={handleJsonFileChange} />
-
-          <label class="field-label" for="json-text">Ou cole o JSON diretamente</label>
-          <textarea
-            id="json-text"
-            class="input json-area mono"
-            rows="6"
-            placeholder={'{"id": "...", ...}'}
-            bind:value={jsonInput}
-          ></textarea>
-          <button
-            type="button"
-            class="btn btn-primary"
-            disabled={importing || !jsonInput.trim()}
-            onclick={() => void handleImportJsonText()}
-          >
-            {importing ? 'Importando...' : 'Importar JSON'}
-          </button>
+          <input
+            id="json-file"
+            type="file"
+            accept=".json,application/json"
+            disabled={importing}
+            onchange={handleJsonFileChange}
+          />
+          {#if importing}
+            <div class="muted">Importando arquivo JSON e resolvendo LCPs...</div>
+          {/if}
         {/if}
 
         {#if importError}
@@ -1203,11 +1184,6 @@
     font-weight: 700;
     text-transform: uppercase;
     color: var(--text);
-  }
-
-  .json-area {
-    resize: vertical;
-    font-size: 12px;
   }
 
   .alert {
